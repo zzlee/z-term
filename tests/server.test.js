@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import WebSocket from 'ws';
+import { createAppServer } from '../server.js';
+
+async function startTestServer(options = {}) {
+  const ctx = createAppServer(options);
+  await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
+  const { port } = ctx.server.address();
+  return {
+    ...ctx,
+    baseUrl: `http://127.0.0.1:${port}`,
+    wsBaseUrl: `ws://127.0.0.1:${port}`,
+  };
+}
+
+function waitForMessage(ws, predicate, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.off('message', onMsg);
+      reject(new Error('Timed out waiting for WebSocket message'));
+    }, timeoutMs);
+
+    function onMsg(raw) {
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (predicate(parsed)) {
+        clearTimeout(timer);
+        ws.off('message', onMsg);
+        resolve(parsed);
+      }
+    }
+
+    ws.on('message', onMsg);
+  });
+}
+
+test('REST session lifecycle and PTY WebSocket I/O + scrollback replay', async (t) => {
+  const srv = await startTestServer();
+  t.after(() => srv.closeAll());
+
+  // 1. Health check
+  const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  const health = await healthRes.json();
+  assert.equal(health.ok, true);
+  assert.equal(health.sessions, 0);
+
+  // 2. Create failsafe session (/bin/sh)
+  const createRes = await fetch(`${srv.baseUrl}/api/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ failsafe: true, cols: 80, rows: 24, name: 'Test Shell' }),
+  });
+  assert.equal(createRes.status, 201);
+  const { session } = await createRes.json();
+  assert.equal(session.name, 'Test Shell');
+  assert.equal(session.alive, true);
+
+  // 3. Connect WS to PTY and run a command
+  const ws = new WebSocket(`${srv.wsBaseUrl}/ws/term/${session.id}`);
+  const initMsg = await waitForMessage(ws, (m) => m.type === 'init');
+  assert.equal(initMsg.session.id, session.id);
+
+  let outputBuffer = '';
+  const seenPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Missing echo output. Got: ${outputBuffer}`)), 4000);
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'output') {
+        outputBuffer += msg.data;
+        if (outputBuffer.includes('ZTERM_PTY_WORKS')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      }
+    });
+  });
+
+  ws.send(JSON.stringify({ type: 'input', data: 'echo ZTERM_PTY_WORKS\r' }));
+  await seenPromise;
+
+  // 4. Resize PTY
+  ws.send(JSON.stringify({ type: 'resize', cols: 100, rows: 30 }));
+  await new Promise((r) => setTimeout(r, 100));
+  const listRes = await fetch(`${srv.baseUrl}/api/sessions`);
+  const listData = await listRes.json();
+  assert.equal(listData.sessions[0].cols, 100);
+  assert.equal(listData.sessions[0].rows, 30);
+
+  ws.close();
+
+  // 5. Reconnect and verify scrollback replay includes earlier command output
+  const ws2 = new WebSocket(`${srv.wsBaseUrl}/ws/term/${session.id}`);
+  const init2 = await waitForMessage(ws2, (m) => m.type === 'init');
+  assert.ok(init2.scrollback.includes('ZTERM_PTY_WORKS'));
+  ws2.close();
+
+  // 6. Rename session
+  const renameRes = await fetch(`${srv.baseUrl}/api/sessions/${session.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Renamed Shell' }),
+  });
+  assert.equal(renameRes.status, 200);
+  const renamed = await renameRes.json();
+  assert.equal(renamed.session.name, 'Renamed Shell');
+
+  // 7. Delete session
+  const delRes = await fetch(`${srv.baseUrl}/api/sessions/${session.id}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+
+  const afterList = await (await fetch(`${srv.baseUrl}/api/sessions`)).json();
+  assert.equal(afterList.sessions.length, 0);
+});
+
+test('Token auth protects API and WebSocket endpoints', async (t) => {
+  const srv = await startTestServer({ token: 'secret-token-123' });
+  t.after(() => srv.closeAll());
+
+  const unauthRes = await fetch(`${srv.baseUrl}/api/sessions`);
+  assert.equal(unauthRes.status, 401);
+
+  const authRes = await fetch(`${srv.baseUrl}/api/sessions`, {
+    headers: { Authorization: 'Bearer secret-token-123' },
+  });
+  assert.equal(authRes.status, 200);
+
+  // Unauthenticated WS upgrade should fail
+  await assert.rejects(
+    () =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(`${srv.wsBaseUrl}/ws/events`);
+        ws.on('open', resolve);
+        ws.on('error', reject);
+      })
+  );
+
+  // Authenticated WS upgrade succeeds
+  const wsAuth = new WebSocket(`${srv.wsBaseUrl}/ws/events?token=secret-token-123`);
+  const msg = await waitForMessage(wsAuth, (m) => m.type === 'sessions');
+  assert.ok(Array.isArray(msg.sessions));
+  wsAuth.close();
+});
+
+test('Static frontend and vendor xterm assets are served', async (t) => {
+  const srv = await startTestServer();
+  t.after(() => srv.closeAll());
+
+  for (const path of [
+    '/',
+    '/app.js',
+    '/styles.css',
+    '/themes.js',
+    '/extra-keys.js',
+    '/vendor/xterm/xterm.mjs',
+    '/vendor/xterm/xterm.css',
+    '/vendor/xterm/addon-fit.mjs',
+    '/vendor/xterm/addon-search.mjs',
+    '/vendor/xterm/addon-web-links.mjs',
+    '/vendor/xterm/addon-unicode11.mjs',
+  ]) {
+    const res = await fetch(`${srv.baseUrl}${path}`);
+    assert.equal(res.status, 200, `Expected 200 for ${path}`);
+  }
+});

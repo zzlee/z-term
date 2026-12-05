@@ -1,0 +1,22 @@
+{
+  "name": "z-term",
+  "version": "1.0.0",
+  "description": "A Termux-inspired WebUI terminal emulator with multi-session PTY support, slide-out session drawer, and sticky extra keys.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "^0.16.0",
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "express": "^5.1.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.18.0"
+  }
+}

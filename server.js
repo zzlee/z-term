@@ -1,0 +1,311 @@
+import http from 'node:http';
+import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import express from 'express';
+import { WebSocketServer } from 'ws';
+import { SessionManager, resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+/**
+ * Parse CLI arguments for standalone server startup.
+ */
+function parseCliArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if ((arg === '--port' || arg === '-p') && argv[i + 1]) {
+      opts.port = Number.parseInt(argv[++i], 10);
+    } else if ((arg === '--host' || arg === '-H') && argv[i + 1]) {
+      opts.host = argv[++i];
+    } else if (arg === '--cwd' && argv[i + 1]) {
+      opts.cwd = argv[++i];
+    } else if (arg === '--token' && argv[i + 1]) {
+      opts.token = argv[++i];
+    } else if (arg === '--help' || arg === '-h') {
+      opts.help = true;
+    }
+  }
+  return opts;
+}
+
+/**
+ * Verify optional bearer/query token when auth is enabled.
+ */
+function isAuthorized(req, expectedToken) {
+  if (!expectedToken) return true;
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ') && authHeader.slice(7) === expectedToken) {
+    return true;
+  }
+  try {
+    const reqUrl = new URL(req.url, 'http://localhost');
+    if (reqUrl.searchParams.get('token') === expectedToken) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Create the Express + WebSocket server instance for z-term.
+ */
+export function createAppServer({ defaultCwd, token } = {}) {
+  const app = express();
+  const server = http.createServer(app);
+  const manager = new SessionManager({ defaultCwd });
+  const eventClients = new Set();
+
+  app.use(express.json({ limit: '64kb' }));
+
+  // Serve bundled xterm.js ESM assets locally (works offline / LAN without CDN)
+  const xtermVendor = {
+    '/vendor/xterm/xterm.mjs': path.join(__dirname, 'node_modules/@xterm/xterm/lib/xterm.mjs'),
+    '/vendor/xterm/xterm.css': path.join(__dirname, 'node_modules/@xterm/xterm/css/xterm.css'),
+    '/vendor/xterm/addon-fit.mjs': path.join(__dirname, 'node_modules/@xterm/addon-fit/lib/addon-fit.mjs'),
+    '/vendor/xterm/addon-search.mjs': path.join(__dirname, 'node_modules/@xterm/addon-search/lib/addon-search.mjs'),
+    '/vendor/xterm/addon-web-links.mjs': path.join(__dirname, 'node_modules/@xterm/addon-web-links/lib/addon-web-links.mjs'),
+    '/vendor/xterm/addon-unicode11.mjs': path.join(__dirname, 'node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs'),
+  };
+
+  for (const [routePath, filePath] of Object.entries(xtermVendor)) {
+    app.get(routePath, (_req, res) => {
+      res.sendFile(filePath);
+    });
+  }
+
+  app.use(express.static(path.join(__dirname, 'public')));
+
+  // Protect API routes if token is configured
+  app.use('/api', (req, res, next) => {
+    if (!isAuthorized(req, token)) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    return next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      sessions: manager.listSessions().length,
+      authRequired: Boolean(token),
+    });
+  });
+
+  app.get('/api/sessions', (_req, res) => {
+    res.json({
+      sessions: manager.listSessions(),
+      defaultShell: resolveDefaultShell(),
+      failsafeShell: resolveFailsafeShell(),
+      defaultCwd: manager.defaultCwd,
+    });
+  });
+
+  app.post('/api/sessions', (req, res) => {
+    const { name, cols, rows, cwd, failsafe } = req.body || {};
+    try {
+      const session = manager.createSession({ name, cols, rows, cwd, failsafe });
+      res.status(201).json({ session });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Failed to spawn PTY session' });
+    }
+  });
+
+  app.patch('/api/sessions/:id', (req, res) => {
+    const { name } = req.body || {};
+    const updated = manager.renameSession(req.params.id, name);
+    if (!updated) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    return res.json({ session: updated });
+  });
+
+  app.delete('/api/sessions/:id', (req, res) => {
+    const removed = manager.killSession(req.params.id);
+    if (!removed) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    return res.json({ ok: true });
+  });
+
+  const termWss = new WebSocketServer({ noServer: true });
+  const eventsWss = new WebSocketServer({ noServer: true });
+
+  function broadcastSessionsUpdate(sessions) {
+    if (eventClients.size === 0) return;
+    const payload = JSON.stringify({ type: 'sessions', sessions });
+    for (const ws of eventClients) {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(payload);
+      }
+    }
+  }
+
+  manager.on('sessions-changed', broadcastSessionsUpdate);
+
+  // Periodically refresh foreground process titles while UI event listeners are connected
+  let titleSnapshot = '';
+  const processPollInterval = setInterval(() => {
+    if (eventClients.size === 0 || manager.sessions.size === 0) return;
+    const list = manager.listSessions();
+    const signature = list.map((s) => `${s.id}:${s.processTitle}:${s.alive}`).join('|');
+    if (signature !== titleSnapshot) {
+      titleSnapshot = signature;
+      broadcastSessionsUpdate(list);
+    }
+  }, 2000);
+  processPollInterval.unref();
+
+  termWss.on('connection', (ws, _req, sessionId) => {
+    const session = manager.attachClient(sessionId, ws);
+    if (!session) {
+      ws.close(4004, 'Session not found');
+      return;
+    }
+
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'input' && typeof msg.data === 'string') {
+        manager.writeSession(sessionId, msg.data);
+      } else if (msg.type === 'resize') {
+        manager.resizeSession(sessionId, msg.cols, msg.rows);
+      } else if (msg.type === 'ping') {
+        if (ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong' }));
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      manager.detachClient(sessionId, ws);
+    });
+  });
+
+  eventsWss.on('connection', (ws) => {
+    eventClients.add(ws);
+    ws.send(JSON.stringify({ type: 'sessions', sessions: manager.listSessions() }));
+    ws.on('close', () => {
+      eventClients.delete(ws);
+    });
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    if (!isAuthorized(req, token)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    let pathname = '';
+    try {
+      pathname = new URL(req.url, 'http://localhost').pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname === '/ws/events') {
+      eventsWss.handleUpgrade(req, socket, head, (ws) => {
+        eventsWss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    const match = pathname.match(/^\/ws\/term\/([^/]+)$/);
+    if (match) {
+      const sessionId = decodeURIComponent(match[1]);
+      if (!manager.getSession(sessionId)) {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      termWss.handleUpgrade(req, socket, head, (ws) => {
+        termWss.emit('connection', ws, req, sessionId);
+      });
+      return;
+    }
+
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+    socket.destroy();
+  });
+
+  const closeAll = () => {
+    clearInterval(processPollInterval);
+    manager.killAll();
+    for (const ws of eventClients) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
+    }
+    eventClients.clear();
+    termWss.close();
+    eventsWss.close();
+    server.closeAllConnections?.();
+    return new Promise((resolve) => server.close(resolve));
+  };
+
+  return { app, server, manager, closeAll };
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(__filename);
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isMainModule()) {
+  const cli = parseCliArgs(process.argv.slice(2));
+  if (cli.help) {
+    console.log(`z-term — Termux-style WebUI terminal
+
+Usage:
+  node server.js [options]
+
+Options:
+  -p, --port <port>   Port to listen on (default: 7681 or $PORT)
+  -H, --host <host>   Host to bind (default: 127.0.0.1 or $HOST)
+      --cwd <dir>     Initial working directory for new sessions
+      --token <tok>   Require bearer/query token for access (or $ZTERM_TOKEN)
+  -h, --help          Show this help message`);
+    process.exit(0);
+  }
+
+  const port = cli.port ?? Number.parseInt(process.env.PORT || '7681', 10);
+  const host = cli.host || process.env.HOST || '127.0.0.1';
+  const defaultCwd = cli.cwd || process.env.ZTERM_CWD;
+  const token = cli.token || process.env.ZTERM_TOKEN || '';
+
+  const { server, closeAll } = createAppServer({ defaultCwd, token });
+
+  server.listen(port, host, () => {
+    const addr = server.address();
+    const boundHost = addr.address === '::' ? 'localhost' : addr.address;
+    console.log(`z-term listening at http://${boundHost}:${addr.port}`);
+    if ((host === '0.0.0.0' || host === '::') && !token) {
+      console.warn('Warning: listening on all interfaces without --token / ZTERM_TOKEN.');
+    }
+  });
+
+  const shutdown = async () => {
+    await closeAll();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
