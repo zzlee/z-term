@@ -67,8 +67,8 @@ class ZTermApp {
     this.renameTargetId = null;
 
     // Modifier states: 'off' | 'armed' | 'locked'
-    this.modifiers = { ctrl: 'off', alt: 'off' };
-    this.lastModTap = { ctrl: 0, alt: 0 };
+    this.modifiers = { shift: 'off', ctrl: 'off', alt: 'off' };
+    this.lastModTap = { shift: 0, ctrl: 0, alt: 0 };
     this.searchOpts = { caseSensitive: false, regex: false };
 
     this.el = {
@@ -756,6 +756,21 @@ class ZTermApp {
         const fireKey = () => {
           const activeRt = this.runtimes.get(this.activeSessionId);
           if (!activeRt) return;
+          if (
+            (keyDef.id === 'PGUP' || keyDef.id === 'PGDN') &&
+            this.modifiers.shift !== 'off' &&
+            this.modifiers.ctrl === 'off' &&
+            this.modifiers.alt === 'off' &&
+            activeRt.term.buffer.active.type === 'normal'
+          ) {
+            activeRt.term.scrollPages(keyDef.id === 'PGUP' ? -1 : 1);
+            if (this.modifiers.shift === 'armed') {
+              this.modifiers.shift = 'off';
+              this.updateModifierButtons();
+            }
+            activeRt.term.focus();
+            return;
+          }
           const seq = this.applyStickyModifiers(keyDef.seq);
           this.sendInput(activeRt, seq);
           activeRt.term.focus();
@@ -844,20 +859,19 @@ class ZTermApp {
   }
 
   applyStickyModifiers(data) {
+    const shift = this.modifiers.shift !== 'off';
     const ctrl = this.modifiers.ctrl !== 'off';
     const alt = this.modifiers.alt !== 'off';
-    if (!ctrl && !alt) return data;
+    if (!shift && !ctrl && !alt) return data;
 
-    const result = applyModifiersToInput(data, { ctrl, alt });
+    const result = applyModifiersToInput(data, { shift, ctrl, alt });
 
     let changed = false;
-    if (this.modifiers.ctrl === 'armed') {
-      this.modifiers.ctrl = 'off';
-      changed = true;
-    }
-    if (this.modifiers.alt === 'armed') {
-      this.modifiers.alt = 'off';
-      changed = true;
+    for (const mod of ['shift', 'ctrl', 'alt']) {
+      if (this.modifiers[mod] === 'armed') {
+        this.modifiers[mod] = 'off';
+        changed = true;
+      }
     }
     if (changed) {
       this.updateModifierButtons();

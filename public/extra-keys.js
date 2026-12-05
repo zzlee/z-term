@@ -4,6 +4,7 @@ export const EXTRA_KEY_LAYOUTS = {
       { id: 'ESC', label: 'ESC', seq: '\x1b' },
       { id: 'SLASH', label: '/', seq: '/' },
       { id: 'DASH', label: '-', seq: '-' },
+      { id: 'PIPE', label: '|', seq: '|' },
       { id: 'HOME', label: 'HOME', seq: '\x1b[H' },
       { id: 'UP', label: '↑', seq: '\x1b[A', repeatable: true },
       { id: 'END', label: 'END', seq: '\x1b[F' },
@@ -11,6 +12,7 @@ export const EXTRA_KEY_LAYOUTS = {
     ],
     [
       { id: 'TAB', label: 'TAB', seq: '\t' },
+      { id: 'SHIFT', label: 'SHIFT', modifier: 'shift' },
       { id: 'CTRL', label: 'CTRL', modifier: 'ctrl' },
       { id: 'ALT', label: 'ALT', modifier: 'alt' },
       { id: 'LEFT', label: '←', seq: '\x1b[D', repeatable: true },
@@ -28,25 +30,27 @@ export const EXTRA_KEY_LAYOUTS = {
       { id: 'DASH', label: '-', seq: '-' },
       { id: 'UP', label: '↑', seq: '\x1b[A', repeatable: true },
       { id: 'DOLLAR', label: '$', seq: '$' },
+      { id: 'ENTER', label: '⏎', seq: '\r' },
     ],
     [
       { id: 'TAB', label: 'TAB', seq: '\t' },
+      { id: 'SHIFT', label: 'SHIFT', modifier: 'shift' },
       { id: 'CTRL', label: 'CTRL', modifier: 'ctrl' },
       { id: 'ALT', label: 'ALT', modifier: 'alt' },
       { id: 'LEFT', label: '←', seq: '\x1b[D', repeatable: true },
       { id: 'DOWN', label: '↓', seq: '\x1b[B', repeatable: true },
       { id: 'RIGHT', label: '→', seq: '\x1b[C', repeatable: true },
-      { id: 'ENTER', label: '⏎', seq: '\r' },
+      { id: 'PGDN', label: 'PGDN', seq: '\x1b[6~' },
     ],
   ],
   compact: [
     [
       { id: 'ESC', label: 'ESC', seq: '\x1b' },
       { id: 'TAB', label: 'TAB', seq: '\t' },
+      { id: 'SHIFT', label: 'SHIFT', modifier: 'shift' },
       { id: 'CTRL', label: 'CTRL', modifier: 'ctrl' },
       { id: 'ALT', label: 'ALT', modifier: 'alt' },
       { id: 'SLASH', label: '/', seq: '/' },
-      { id: 'DASH', label: '-', seq: '-' },
       { id: 'UP', label: '↑', seq: '\x1b[A', repeatable: true },
       { id: 'DOWN', label: '↓', seq: '\x1b[B', repeatable: true },
     ],
@@ -54,13 +58,64 @@ export const EXTRA_KEY_LAYOUTS = {
   hidden: [],
 };
 
+const SHIFT_SYMBOL_MAP = {
+  '/': '?',
+  '-': '_',
+  '=': '+',
+  '[': '{',
+  ']': '}',
+  '\\': '|',
+  ';': ':',
+  "'": '"',
+  ',': '<',
+  '.': '>',
+  '`': '~',
+  '1': '!',
+  '2': '@',
+  '3': '#',
+  '4': '$',
+  '5': '%',
+  '6': '^',
+  '7': '&',
+  '8': '*',
+  '9': '(',
+  '0': ')',
+};
+
 /**
- * Apply sticky CTRL / ALT modifiers to a character or sequence.
- * Mirrors Termux's modifier encoding for terminal input.
+ * Apply sticky SHIFT / CTRL / ALT modifiers to a character or terminal escape sequence.
+ * Mirrors standard xterm / Termux modifier encoding.
  */
-export function applyModifiersToInput(data, { ctrl = false, alt = false }) {
-  if (!ctrl && !alt) return data;
+export function applyModifiersToInput(data, { shift = false, ctrl = false, alt = false }) {
+  if (!shift && !ctrl && !alt) return data;
+
+  // Shift+Tab -> Backtab (CSI Z)
+  if (data === '\t' && shift && !ctrl) {
+    return alt ? '\x1b\x1b[Z' : '\x1b[Z';
+  }
+
+  // CSI navigation sequences: arrows, Home, End, PgUp, PgDn
+  const modCode = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+  if (modCode > 1) {
+    const arrowOrHomeEnd = data.match(/^\x1b\[([ABCDHF])$/);
+    if (arrowOrHomeEnd) {
+      return `\x1b[1;${modCode}${arrowOrHomeEnd[1]}`;
+    }
+    const tildeSeq = data.match(/^\x1b\[(\d+)~$/);
+    if (tildeSeq) {
+      return `\x1b[${tildeSeq[1]};${modCode}~`;
+    }
+  }
+
   let result = data;
+
+  if (shift && result.length === 1) {
+    if (result >= 'a' && result <= 'z') {
+      result = result.toUpperCase();
+    } else if (SHIFT_SYMBOL_MAP[result]) {
+      result = SHIFT_SYMBOL_MAP[result];
+    }
+  }
 
   if (ctrl && result.length === 1) {
     const code = result.toUpperCase().charCodeAt(0);
