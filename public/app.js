@@ -527,7 +527,7 @@ class ZTermApp {
       }
     });
 
-    this.bindAlternateTouchScroll(rt);
+    this.bindTouchScroll(rt);
 
     term.onSelectionChange(() => {
       const sel = term.getSelection();
@@ -963,52 +963,146 @@ class ZTermApp {
   }
 
   /**
-   * Enable touch-drag scrolling inside alternate-screen TUI apps (e.g. less, vim, htop, tmux).
-   * Normal buffer touch scrolling is handled natively by xterm.js.
+   * Enable direct touch-drag scrolling (with inertia) on the entire terminal page
+   * for both normal scrollback and alternate-screen TUI apps (less, vim, htop, tmux).
    */
-  bindAlternateTouchScroll(rt) {
+  bindTouchScroll(rt) {
+    let startX = null;
+    let startY = null;
     let lastY = null;
+    let lastTime = 0;
     let accumY = 0;
+    let velocity = 0; // px per ms
+    let mode = null; // null | 'scroll' | 'drawer' | 'ignore'
+    let inertiaRaf = null;
 
-    rt.paneEl.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) {
-        lastY = null;
+    const stopInertia = () => {
+      if (inertiaRaf !== null) {
+        cancelAnimationFrame(inertiaRaf);
+        inertiaRaf = null;
+      }
+    };
+
+    const getLineHeight = () => {
+      const cellH = rt.term._core?._renderService?.dimensions?.css?.cell?.height;
+      return cellH && cellH > 0 ? cellH : Math.max(16, Math.round(this.settings.fontSize * 1.25));
+    };
+
+    const applyScrollDelta = (dy) => {
+      const linePx = getLineHeight();
+      accumY += dy;
+      const steps = Math.trunc(accumY / linePx);
+      if (steps === 0) return;
+      accumY -= steps * linePx;
+
+      const buf = rt.term.buffer.active;
+      if (buf.type === 'normal') {
+        // Dragging finger down (steps > 0) reveals older lines above (-steps)
+        rt.term.scrollLines(-steps);
         return;
       }
-      lastY = e.touches[0].clientY;
+
+      const count = Math.min(Math.abs(steps), 8);
+      const scrollUp = steps > 0;
+      if (rt.term.modes.mouseTrackingMode !== 'none') {
+        const btn = scrollUp ? 64 : 65;
+        const col = Math.max(1, Math.floor(rt.term.cols / 2));
+        const row = Math.max(1, Math.floor(rt.term.rows / 2));
+        this.sendInput(rt, `\x1b[<${btn};${col};${row}M`.repeat(count));
+      } else {
+        this.sendInput(rt, (scrollUp ? '\x1b[A' : '\x1b[B').repeat(count));
+      }
+    };
+
+    rt.paneEl.addEventListener('touchstart', (e) => {
+      stopInertia();
+      if (e.touches.length !== 1) {
+        startX = null;
+        startY = null;
+        lastY = null;
+        mode = null;
+        return;
+      }
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+      lastY = t.clientY;
+      lastTime = performance.now();
       accumY = 0;
+      velocity = 0;
+      mode = null;
     }, { passive: true });
 
     rt.paneEl.addEventListener('touchmove', (e) => {
       if (lastY === null || e.touches.length !== 1) return;
-      const buf = rt.term.buffer.active;
-      if (buf.type !== 'alternate') return;
+      const t = e.touches[0];
+      const curX = t.clientX;
+      const curY = t.clientY;
+      const dxTotal = curX - startX;
+      const dyTotal = curY - startY;
 
-      const curY = e.touches[0].clientY;
-      const dy = curY - lastY;
-      lastY = curY;
-      accumY += dy;
-
-      const stepPx = Math.max(18, Math.round(this.settings.fontSize * 1.35));
-      while (Math.abs(accumY) >= stepPx) {
-        const scrollUp = accumY > 0;
-        accumY += scrollUp ? -stepPx : stepPx;
-
-        if (rt.term.modes.mouseTrackingMode !== 'none') {
-          const btn = scrollUp ? 64 : 65;
-          const col = Math.max(1, Math.floor(rt.term.cols / 2));
-          const row = Math.max(1, Math.floor(rt.term.rows / 2));
-          this.sendInput(rt, `\x1b[<${btn};${col};${row}M`);
+      if (mode === null) {
+        if (startX < 28 && Math.abs(dxTotal) > 10 && Math.abs(dxTotal) > Math.abs(dyTotal)) {
+          mode = 'drawer';
+          return;
+        }
+        if (Math.abs(dyTotal) > 6 && Math.abs(dyTotal) >= Math.abs(dxTotal)) {
+          mode = 'scroll';
+        } else if (Math.abs(dxTotal) > 14 && Math.abs(dxTotal) > Math.abs(dyTotal) * 1.4) {
+          mode = 'ignore';
+          return;
         } else {
-          this.sendInput(rt, scrollUp ? '\x1b[A' : '\x1b[B');
+          return;
         }
       }
-    }, { passive: true });
 
-    rt.paneEl.addEventListener('touchend', () => {
+      if (mode !== 'scroll') return;
+
+      e.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(1, now - lastTime);
+      const dy = curY - lastY;
+      lastY = curY;
+      lastTime = now;
+
+      const instantV = dy / dt;
+      velocity = velocity * 0.45 + instantV * 0.55;
+      applyScrollDelta(dy);
+    }, { passive: false });
+
+    const finishTouch = () => {
+      const wasScrolling = mode === 'scroll';
+      const v0 = velocity;
+      const buf = rt.term.buffer.active;
+      startX = null;
+      startY = null;
       lastY = null;
-      accumY = 0;
-    }, { passive: true });
+      mode = null;
+
+      if (!wasScrolling || buf.type !== 'normal' || Math.abs(v0) < 0.25) {
+        accumY = 0;
+        return;
+      }
+
+      let v = Math.max(-4, Math.min(4, v0));
+      let prev = performance.now();
+      const stepInertia = (now) => {
+        const dt = Math.min(32, Math.max(1, now - prev));
+        prev = now;
+        v *= Math.pow(0.92, dt / 16);
+        if (Math.abs(v) < 0.04 || rt.disposed) {
+          inertiaRaf = null;
+          accumY = 0;
+          return;
+        }
+        applyScrollDelta(v * dt);
+        inertiaRaf = requestAnimationFrame(stepInertia);
+      };
+      inertiaRaf = requestAnimationFrame(stepInertia);
+    };
+
+    rt.paneEl.addEventListener('touchend', finishTouch, { passive: true });
+    rt.paneEl.addEventListener('touchcancel', finishTouch, { passive: true });
   }
 
   openSearch() {

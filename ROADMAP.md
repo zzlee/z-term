@@ -1,0 +1,62 @@
+# z-term 未來改進路線圖（Roadmap）
+
+針對專業軟體開發者與 Vibe Coding（使用 Claude Code / Codex / Gemini CLI / Aider 等 AI CLI 代理）工作流的後續改進清單。
+
+---
+
+## P0：Vibe Coding 核心體驗
+
+### 1. Prompt Composer（獨立輸入欄 / 語音輸入區）
+- **背景**：在手機上直接對著 `xterm.js` 使用中文輸入法（IME）或語音轉文字，容易出現組字異常與多行編輯困難。
+- **規劃**：
+  - 在 Extra Keys 上方加入可收合的原生 `<textarea>` 輸入欄，支援完整中文 IME、語音辨識、多行草稿。
+  - 提供 **Send** 與 **Send + Enter** 按鈕。
+  - 內建常用快速指令膠囊（如 `continue`、`run tests`、`/compact`、`y`、`n`）。
+
+### 2. 圖片 / 截圖直接上傳貼上
+- **背景**：Vibe coding 常需要將報錯截圖或 UI 截圖傳給終端機內的 AI CLI，目前僅支援純文字貼上。
+- **規劃**：
+  - 支援 `Ctrl+V` 貼上圖片、拖曳圖片進終端、或手機點擊上傳圖片。
+  - 後端將圖片存為暫存檔（如 `/tmp/zterm-paste-<ts>.png`），並自動把路徑寫入 PTY 游標處。
+
+### 3. 任務完成／等待確認的通知系統
+- **背景**：AI 執行測試或重構耗時較久，切換分頁或手機鎖屏後容易錯過完成或 `Allow? [y/N]` 提示。
+- **規劃**：
+  - 整合瀏覽器 **Web Notification API** 與可選提示音效。
+  - 偵測 Terminal Bell（`BEL`）與「高輸出後進入靜默（Idle）」事件。
+  - 在側邊欄 Session 清單顯示未讀提醒紅點或狀態指示燈。
+
+### 4. Session 持久化（`tmux` 整合）
+- **背景**：目前 PTY 生命週期綁定於 `z-term` Node 行程，重啟服務會中斷執行中的 AI 代理。
+- **規劃**：
+  - 增加可選 `tmux` 後端模式（`tmux new-session -A -s ...`），使 `z-term` 重啟或更新後仍可無縫接回原本工作階段。
+
+---
+
+## P1：專業開發者多工與效率
+
+### 5. 桌面寬螢幕分割畫面（Split Panes）
+- 支援水平 / 垂直分割（或 2x2 Grid），同時並排監看 AI Agent、Dev Server Log 與 `git status`。
+
+### 6. 可點擊檔案路徑（`file:line:col`）與程式碼 / Diff 預覽
+- 透過 `term.registerLinkProvider()` 辨識終端輸出的檔案路徑與行號，點擊後開啟唯讀程式碼或 `git diff` 側欄預覽。
+
+### 7. OSC 52 剪貼簿同步與 Copy-on-Select
+- 解析遠端 `tmux` / `neovim` 發出的 OSC 52（`\x1b]52;c;...`）序列寫入瀏覽器剪貼簿，並提供「選取即複製」選項與手機選字輔助模式。
+
+### 8. Session Drawer 即時工作目錄與 Git 分支顯示
+- 結合 OSC 7 / OSC 3008 或 `/proc/<pid>/cwd`，在側邊欄顯示 `repo-name (branch) · process`。
+
+---
+
+## P2：連線能力、PWA 與個人化
+
+### 9. Tailnet 內部 HTTPS 支援
+- 讓手機與其他 Tailscale 裝置在 Secure Context 下正常使用 `navigator.clipboard.readText()`、Web Notifications 與 PWA 安裝能力（僅限 Tailnet 內部，不對公網開放）。
+
+### 10. PWA（Progressive Web App）
+- 加入 `manifest.json`、圖示與 Service Worker，支援 Android / 桌面「加到主畫面」，以全螢幕獨立視窗開啟。
+
+### 11. 自訂 Extra Keys 與多客戶端視窗大小仲裁
+- 在設定介面開放自訂 Extra Keys JSON（如 `^C`、`^B`、`/` 等常用組合）。
+- 多裝置同時開啟同一 Session 時，可選擇「最後操作者優先」或「鎖定欄列數」，避免手機與桌機互搶排版寬度。
