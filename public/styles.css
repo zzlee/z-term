@@ -691,6 +691,19 @@ body {
   color: var(--danger);
 }
 
+.auth-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.auth-remember input {
+  accent-color: var(--accent);
+}
+
 @media (max-width: 520px) {
   .topbar {
     padding: 0 4px;

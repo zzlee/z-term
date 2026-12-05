@@ -147,6 +147,44 @@ test('Token auth protects API and WebSocket endpoints', async (t) => {
   wsAuth.close();
 });
 
+test('Interactive login shell preserves ANSI colors and TERM/COLORTERM', async (t) => {
+  const srv = await startTestServer();
+  t.after(() => srv.closeAll());
+
+  const createRes = await fetch(`${srv.baseUrl}/api/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ failsafe: false, cols: 80, rows: 24 }),
+  });
+  assert.equal(createRes.status, 201);
+  const { session } = await createRes.json();
+
+  const ws = new WebSocket(`${srv.wsBaseUrl}/ws/term/${session.id}`);
+  await waitForMessage(ws, (m) => m.type === 'init');
+
+  let out = '';
+  const done = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Missing env/color output. Got: ${out}`)), 4000);
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'output') {
+        out += msg.data;
+        if (out.includes('xterm-256color|truecolor|') && out.includes('\x1b[')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      }
+    });
+  });
+
+  ws.send(JSON.stringify({
+    type: 'input',
+    data: 'printf "%s|%s|%s\\n" "$TERM" "$COLORTERM" "$LANG"; ls --color=always /\r',
+  }));
+  await done;
+  ws.close();
+});
+
 test('Static frontend and vendor xterm assets are served', async (t) => {
   const srv = await startTestServer();
   t.after(() => srv.closeAll());

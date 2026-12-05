@@ -44,9 +44,11 @@ function getInitialToken() {
     const paramToken = url.searchParams.get('token');
     if (paramToken) {
       sessionStorage.setItem(TOKEN_STORAGE_KEY, paramToken);
+      url.searchParams.delete('token');
+      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
       return paramToken;
     }
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
   } catch {
     return '';
   }
@@ -122,6 +124,7 @@ class ZTermApp {
       authModal: document.getElementById('auth-modal'),
       authForm: document.getElementById('auth-form'),
       authTokenInput: document.getElementById('auth-token-input'),
+      authRememberInput: document.getElementById('auth-remember-input'),
       authError: document.getElementById('auth-error'),
     };
   }
@@ -481,6 +484,13 @@ class ZTermApp {
       }
     });
 
+    term.onTitleChange((title) => {
+      rt.title = title;
+      if (rt.id === this.activeSessionId) {
+        document.title = title ? `${title} — z-term` : 'z-term';
+      }
+    });
+
     term.onSelectionChange(() => {
       const sel = term.getSelection();
       if (sel && navigator.clipboard && document.hasFocus()) {
@@ -610,6 +620,8 @@ class ZTermApp {
     if (!active) return;
     this.el.activeSessionLabel.textContent = active.name;
     this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || 'sh') : 'exited';
+    const rt = this.runtimes.get(active.id);
+    document.title = rt?.title ? `${rt.title} — z-term` : `${active.name} — z-term`;
   }
 
   renderSessionList() {
@@ -1070,6 +1082,11 @@ class ZTermApp {
       e.preventDefault();
       this.token = this.el.authTokenInput.value.trim();
       sessionStorage.setItem(TOKEN_STORAGE_KEY, this.token);
+      if (this.el.authRememberInput?.checked) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, this.token);
+      } else {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
       this.el.authError.classList.add('hidden');
       const ok = await this.bootstrapSessions();
       if (ok) {

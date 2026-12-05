@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
@@ -32,17 +33,29 @@ function parseCliArgs(argv) {
 }
 
 /**
+ * Constant-time token comparison to avoid timing side channels.
+ */
+function safeTokenEqual(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
  * Verify optional bearer/query token when auth is enabled.
  */
 function isAuthorized(req, expectedToken) {
   if (!expectedToken) return true;
   const authHeader = req.headers.authorization || '';
-  if (authHeader.startsWith('Bearer ') && authHeader.slice(7) === expectedToken) {
+  if (authHeader.startsWith('Bearer ') && safeTokenEqual(authHeader.slice(7), expectedToken)) {
     return true;
   }
   try {
     const reqUrl = new URL(req.url, 'http://localhost');
-    if (reqUrl.searchParams.get('token') === expectedToken) {
+    const queryToken = reqUrl.searchParams.get('token');
+    if (queryToken && safeTokenEqual(queryToken, expectedToken)) {
       return true;
     }
   } catch {
@@ -61,6 +74,43 @@ export function createAppServer({ defaultCwd, token } = {}) {
   const eventClients = new Set();
 
   app.use(express.json({ limit: '64kb' }));
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  // Simple sliding-window auth failure rate limiter for internet-exposed instances
+  const failedAuthByIp = new Map();
+  const AUTH_WINDOW_MS = 60_000;
+  const AUTH_MAX_FAILURES = 15;
+
+  function isRateLimited(ip) {
+    const now = Date.now();
+    const record = failedAuthByIp.get(ip);
+    if (!record) return false;
+    if (now > record.resetAt) {
+      failedAuthByIp.delete(ip);
+      return false;
+    }
+    return record.count >= AUTH_MAX_FAILURES;
+  }
+
+  function recordAuthFailure(ip) {
+    const now = Date.now();
+    const record = failedAuthByIp.get(ip);
+    if (!record || now > record.resetAt) {
+      failedAuthByIp.set(ip, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+    } else {
+      record.count += 1;
+    }
+  }
+
+  function clearAuthFailure(ip) {
+    failedAuthByIp.delete(ip);
+  }
 
   // Serve bundled xterm.js ESM assets locally (works offline / LAN without CDN)
   const xtermVendor = {
@@ -82,9 +132,15 @@ export function createAppServer({ defaultCwd, token } = {}) {
 
   // Protect API routes if token is configured
   app.use('/api', (req, res, next) => {
+    const clientIp = req.socket.remoteAddress || 'unknown';
+    if (token && isRateLimited(clientIp)) {
+      return res.status(429).json({ error: 'Too many failed auth attempts. Try again shortly.' });
+    }
     if (!isAuthorized(req, token)) {
+      recordAuthFailure(clientIp);
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    clearAuthFailure(clientIp);
     return next();
   });
 
@@ -201,11 +257,19 @@ export function createAppServer({ defaultCwd, token } = {}) {
   });
 
   server.on('upgrade', (req, socket, head) => {
+    const clientIp = req.socket.remoteAddress || 'unknown';
+    if (token && isRateLimited(clientIp)) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (!isAuthorized(req, token)) {
+      recordAuthFailure(clientIp);
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;
     }
+    clearAuthFailure(clientIp);
 
     let pathname = '';
     try {

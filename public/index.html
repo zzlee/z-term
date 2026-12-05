@@ -207,6 +207,10 @@
       <form id="auth-form" class="modal-body">
         <p class="auth-desc">Enter the <code>ZTERM_TOKEN</code> configured for this server.</p>
         <input id="auth-token-input" type="password" placeholder="Access token" required autocomplete="off" />
+        <label class="auth-remember">
+          <input id="auth-remember-input" type="checkbox" checked />
+          <span>Remember token on this browser</span>
+        </label>
         <div id="auth-error" class="auth-error hidden">Invalid token. Please try again.</div>
         <div class="modal-actions">
           <button type="submit" class="btn-primary">Unlock</button>
