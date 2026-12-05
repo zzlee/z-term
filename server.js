@@ -355,18 +355,36 @@ Options:
   const defaultCwd = cli.cwd || process.env.ZTERM_CWD;
   const token = cli.token || process.env.ZTERM_TOKEN || '';
 
-  const { server, closeAll } = createAppServer({ defaultCwd, token });
+  const hosts = host.split(',').map((h) => h.trim()).filter(Boolean);
+  const { app, server, closeAll } = createAppServer({ defaultCwd, token });
+  const extraServers = [];
 
-  server.listen(port, host, () => {
+  server.listen(port, hosts[0], () => {
     const addr = server.address();
     const boundHost = addr.address === '::' ? 'localhost' : addr.address;
     console.log(`z-term listening at http://${boundHost}:${addr.port}`);
-    if ((host === '0.0.0.0' || host === '::') && !token) {
+    if ((hosts.includes('0.0.0.0') || hosts.includes('::')) && !token) {
       console.warn('Warning: listening on all interfaces without --token / ZTERM_TOKEN.');
     }
   });
 
+  for (const extraHost of hosts.slice(1)) {
+    const extra = http.createServer(app);
+    extra.on('upgrade', (req, socket, head) => {
+      server.emit('upgrade', req, socket, head);
+    });
+    extra.listen(port, extraHost, () => {
+      const addr = extra.address();
+      console.log(`z-term listening at http://${addr.address}:${addr.port}`);
+    });
+    extraServers.push(extra);
+  }
+
   const shutdown = async () => {
+    for (const extra of extraServers) {
+      extra.closeAllConnections?.();
+      extra.close();
+    }
     await closeAll();
     process.exit(0);
   };

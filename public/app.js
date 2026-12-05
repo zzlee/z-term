@@ -92,6 +92,7 @@ class ZTermApp {
       extraKeys: document.getElementById('extra-keys'),
       terminalContainer: document.getElementById('terminal-container'),
       bellFlash: document.getElementById('bell-flash'),
+      scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
       toast: document.getElementById('toast'),
       searchToggleBtn: document.getElementById('search-toggle-btn'),
       searchBar: document.getElementById('search-bar'),
@@ -402,7 +403,12 @@ class ZTermApp {
       cursorStyle: this.settings.cursorStyle,
       cursorBlink: this.settings.cursorBlink,
       allowProposedApi: true,
-      scrollback: 5000,
+      scrollback: 10000,
+      scrollOnUserInput: true,
+      scrollSensitivity: 1.5,
+      fastScrollSensitivity: 5,
+      smoothScrollDuration: 0,
+      overviewRuler: { width: 10 },
       macOptionIsMeta: true,
       rightClickSelectsWord: true,
     });
@@ -463,6 +469,24 @@ class ZTermApp {
         this.cycleSession(1);
         return false;
       }
+      if (ev.shiftKey && !ev.ctrlKey && !ev.altKey) {
+        if (ev.code === 'PageUp') {
+          term.scrollPages(-1);
+          return false;
+        }
+        if (ev.code === 'PageDown') {
+          term.scrollPages(1);
+          return false;
+        }
+        if (ev.code === 'Home') {
+          term.scrollToTop();
+          return false;
+        }
+        if (ev.code === 'End') {
+          term.scrollToBottom();
+          return false;
+        }
+      }
       return true;
     });
 
@@ -490,6 +514,20 @@ class ZTermApp {
         document.title = title ? `${title} — z-term` : 'z-term';
       }
     });
+
+    term.onScroll(() => {
+      if (rt.id === this.activeSessionId) {
+        this.updateScrollBottomButton(rt);
+      }
+    });
+
+    term.onWriteParsed(() => {
+      if (rt.id === this.activeSessionId) {
+        this.updateScrollBottomButton(rt);
+      }
+    });
+
+    this.bindAlternateTouchScroll(rt);
 
     term.onSelectionChange(() => {
       const sel = term.getSelection();
@@ -592,6 +630,7 @@ class ZTermApp {
 
     this.renderSessionList();
     this.updateActiveHeader();
+    this.updateScrollBottomButton(rt);
 
     requestAnimationFrame(() => {
       rt.fitAddon.fit();
@@ -902,6 +941,62 @@ class ZTermApp {
     this.focusActiveTerminal();
   }
 
+  updateScrollBottomButton(rt) {
+    if (!rt) return;
+    const buf = rt.term.buffer.active;
+    const isScrolledUp = buf.type === 'normal' && buf.viewportY < buf.baseY;
+    this.el.scrollBottomBtn.classList.toggle('hidden', !isScrolledUp);
+  }
+
+  /**
+   * Enable touch-drag scrolling inside alternate-screen TUI apps (e.g. less, vim, htop, tmux).
+   * Normal buffer touch scrolling is handled natively by xterm.js.
+   */
+  bindAlternateTouchScroll(rt) {
+    let lastY = null;
+    let accumY = 0;
+
+    rt.paneEl.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) {
+        lastY = null;
+        return;
+      }
+      lastY = e.touches[0].clientY;
+      accumY = 0;
+    }, { passive: true });
+
+    rt.paneEl.addEventListener('touchmove', (e) => {
+      if (lastY === null || e.touches.length !== 1) return;
+      const buf = rt.term.buffer.active;
+      if (buf.type !== 'alternate') return;
+
+      const curY = e.touches[0].clientY;
+      const dy = curY - lastY;
+      lastY = curY;
+      accumY += dy;
+
+      const stepPx = Math.max(18, Math.round(this.settings.fontSize * 1.35));
+      while (Math.abs(accumY) >= stepPx) {
+        const scrollUp = accumY > 0;
+        accumY += scrollUp ? -stepPx : stepPx;
+
+        if (rt.term.modes.mouseTrackingMode !== 'none') {
+          const btn = scrollUp ? 64 : 65;
+          const col = Math.max(1, Math.floor(rt.term.cols / 2));
+          const row = Math.max(1, Math.floor(rt.term.rows / 2));
+          this.sendInput(rt, `\x1b[<${btn};${col};${row}M`);
+        } else {
+          this.sendInput(rt, scrollUp ? '\x1b[A' : '\x1b[B');
+        }
+      }
+    }, { passive: true });
+
+    rt.paneEl.addEventListener('touchend', () => {
+      lastY = null;
+      accumY = 0;
+    }, { passive: true });
+  }
+
   openSearch() {
     this.el.searchBar.classList.remove('hidden');
     this.el.searchToggleBtn.classList.add('active');
@@ -1000,6 +1095,13 @@ class ZTermApp {
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));
     this.el.pasteBtn.addEventListener('click', () => this.pasteToActive());
     this.el.settingsBtn.addEventListener('click', () => this.openSettings());
+    this.el.scrollBottomBtn.addEventListener('click', () => {
+      const rt = this.runtimes.get(this.activeSessionId);
+      if (rt) {
+        rt.term.scrollToBottom();
+        rt.term.focus();
+      }
+    });
 
     // Search bar
     this.el.searchToggleBtn.addEventListener('click', () => {
