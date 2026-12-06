@@ -99,8 +99,11 @@ class ZTermApp {
       terminalContainer: document.getElementById('terminal-container'),
       bellFlash: document.getElementById('bell-flash'),
       dropOverlay: document.getElementById('drop-overlay'),
-      copySelectionBtn: document.getElementById('copy-selection-btn'),
       scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
+      textSelectOverlay: document.getElementById('text-select-overlay'),
+      textSelectTitle: document.getElementById('text-select-title'),
+      textSelectCloseBtn: document.getElementById('text-select-close-btn'),
+      textSelectContent: document.getElementById('text-select-content'),
       toast: document.getElementById('toast'),
       searchToggleBtn: document.getElementById('search-toggle-btn'),
       searchBar: document.getElementById('search-bar'),
@@ -115,7 +118,7 @@ class ZTermApp {
       uploadFileInput: document.getElementById('upload-file-input'),
       fontDecBtn: document.getElementById('font-dec-btn'),
       fontIncBtn: document.getElementById('font-inc-btn'),
-      mouseModeBtn: document.getElementById('mouse-mode-btn'),
+      textSelectBtn: document.getElementById('text-select-btn'),
       extraKeysToggleBtn: document.getElementById('extra-keys-toggle-btn'),
       settingsBtn: document.getElementById('settings-btn'),
       settingsModal: document.getElementById('settings-modal'),
@@ -131,6 +134,7 @@ class ZTermApp {
       settingExtraKeys: document.getElementById('setting-extra-keys'),
       settingBell: document.getElementById('setting-bell'),
       settingCopyOnSelect: document.getElementById('setting-copy-on-select'),
+      settingMouseMode: document.getElementById('setting-mouse-mode'),
       settingMinimalBar: document.getElementById('setting-minimal-bar'),
       renameModal: document.getElementById('rename-modal'),
       renameCloseBtn: document.getElementById('rename-close-btn'),
@@ -187,7 +191,7 @@ class ZTermApp {
     this.el.dropOverlay.textContent = tr.dropHint;
     this.el.fontDecBtn.title = tr.fontDecTitle;
     this.el.fontIncBtn.title = tr.fontIncTitle;
-    this.el.mouseModeBtn.title = tr.mouseModeTitle;
+    this.el.textSelectBtn.title = tr.textSelectTitle;
     this.el.extraKeysToggleBtn.title = tr.extraKeysToggleTitle;
     this.el.settingsBtn.title = tr.settingsBtn;
 
@@ -200,8 +204,7 @@ class ZTermApp {
 
     this.el.scrollBottomBtn.textContent = tr.scrollBottom;
     this.el.scrollBottomBtn.title = tr.scrollBottomTitle;
-    this.el.copySelectionBtn.textContent = tr.copySelection;
-    this.el.copySelectionBtn.title = tr.copySelectionTitle;
+    this.el.textSelectTitle.textContent = tr.textSelectOverlayHint;
 
     this.el.settingsTitle.textContent = tr.settingsTitle;
     const setText = (id, text) => {
@@ -217,6 +220,7 @@ class ZTermApp {
     setText('label-setting-extra-keys', tr.settingExtraKeys);
     setText('label-setting-bell', tr.settingBell);
     setText('label-setting-copy-on-select', tr.settingCopyOnSelect);
+    setText('label-setting-mouse-mode', tr.settingMouseMode);
     setText('label-setting-minimal-bar', tr.settingMinimalBar);
 
     const hintEl = document.getElementById('settings-hint');
@@ -284,6 +288,7 @@ class ZTermApp {
     this.el.settingExtraKeys.value = this.settings.extraKeysLayout;
     this.el.settingBell.value = this.settings.bell;
     this.el.settingCopyOnSelect.checked = Boolean(this.settings.copyOnSelect);
+    this.el.settingMouseMode.checked = Boolean(this.settings.mouseMode);
     this.el.settingMinimalBar.checked = Boolean(this.settings.minimalBar);
   }
 
@@ -316,7 +321,6 @@ class ZTermApp {
     this.el.topbar.classList.toggle('hidden', minimal);
     this.el.floatingDrawerBtn.classList.toggle('hidden', !minimal);
     const mouseMode = Boolean(this.settings.mouseMode);
-    this.el.mouseModeBtn.classList.toggle('active', mouseMode);
     this.el.terminalContainer.classList.toggle('select-mode', !mouseMode);
     const hideExtra = this.settings.extraKeysLayout === 'hidden';
     this.el.extraKeys.classList.toggle('hidden', hideExtra);
@@ -650,14 +654,12 @@ class ZTermApp {
     term.onScroll(() => {
       if (rt.id === this.activeSessionId) {
         this.updateScrollBottomButton(rt);
-    this.updateCopySelectionButton(rt);
       }
     });
 
     term.onWriteParsed(() => {
       if (rt.id === this.activeSessionId) {
         this.updateScrollBottomButton(rt);
-    this.updateCopySelectionButton(rt);
       }
     });
 
@@ -682,11 +684,7 @@ class ZTermApp {
       return true;
     });
 
-    term.onSelectionChange(() => {
-      if (rt.id === this.activeSessionId) {
-        this.updateCopySelectionButton(rt);
-      }
-    });
+    term.onSelectionChange(() => {});
 
     this.runtimes.set(sessionId, rt);
     this.connectTerminalSocket(rt);
@@ -788,7 +786,6 @@ class ZTermApp {
     this.renderSessionList();
     this.updateActiveHeader();
     this.updateScrollBottomButton(rt);
-    this.updateCopySelectionButton(rt);
 
     requestAnimationFrame(() => {
       rt.fitAddon.fit();
@@ -1164,11 +1161,6 @@ class ZTermApp {
     }
   }
 
-  updateCopySelectionButton(rt) {
-    const hasSel = Boolean(rt && rt.term.hasSelection());
-    this.el.copySelectionBtn.classList.toggle('hidden', !hasSel);
-  }
-
   async copyActiveSelection({ clear = false } = {}) {
     const rt = this.runtimes.get(this.activeSessionId);
     if (!rt) return false;
@@ -1235,11 +1227,62 @@ class ZTermApp {
     document.addEventListener('mouseup', rt._onDocMouseUp);
   }
 
-  toggleMouseMode() {
-    this.settings.mouseMode = !this.settings.mouseMode;
-    saveSettings(this.settings);
-    this.applyLayoutSettings();
-    this.showToast(this.settings.mouseMode ? this.t().toastMouseModeOn : this.t().toastMouseModeOff);
+  extractTerminalBufferText(rt) {
+    const buf = rt.term.buffer.active;
+    const lines = [];
+    for (let i = 0; i < buf.length; i++) {
+      const line = buf.getLine(i);
+      if (!line) continue;
+      const text = line.translateToString(true);
+      if (line.isWrapped && lines.length > 0) {
+        lines[lines.length - 1] += text;
+      } else {
+        lines.push(text);
+      }
+    }
+    while (lines.length > 0 && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    return lines.join('\n');
+  }
+
+  async openTextSelectOverlay() {
+    const rt = this.runtimes.get(this.activeSessionId);
+    if (!rt) return;
+
+    const contentEl = this.el.textSelectContent;
+    contentEl.style.fontFamily = this.settings.fontFamily;
+    contentEl.style.fontSize = `${this.settings.fontSize}px`;
+
+    let text = this.extractTerminalBufferText(rt);
+    const activeMeta = this.sessions.find((s) => s.id === rt.id);
+    if (activeMeta?.tmux) {
+      try {
+        const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(rt.id)}/text`);
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data.text === 'string' && data.text.length > 0) {
+            text = data.text.replace(/\n+$/, '');
+          }
+        }
+      } catch {
+        // Fall back to local xterm buffer
+      }
+    }
+
+    contentEl.textContent = text;
+    this.el.textSelectOverlay.classList.remove('hidden');
+
+    const buf = rt.term.buffer.active;
+    const ratio = buf.baseY > 0 ? Math.min(1, Math.max(0, buf.viewportY / buf.baseY)) : 1;
+    requestAnimationFrame(() => {
+      const maxScroll = Math.max(0, contentEl.scrollHeight - contentEl.clientHeight);
+      contentEl.scrollTop = Math.round(maxScroll * ratio);
+    });
+  }
+
+  closeTextSelectOverlay() {
+    this.el.textSelectOverlay.classList.add('hidden');
     this.focusActiveTerminal();
   }
 
@@ -1287,8 +1330,16 @@ class ZTermApp {
     let lastTime = 0;
     let accumY = 0;
     let velocity = 0; // px per ms
-    let mode = null; // null | 'scroll' | 'drawer' | 'ignore'
+    let mode = null; // null | 'scroll' | 'drawer' | 'ignore' | 'select'
     let inertiaRaf = null;
+    let longPressTimer = null;
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
 
     const stopInertia = () => {
       if (inertiaRaf !== null) {
@@ -1330,6 +1381,7 @@ class ZTermApp {
 
     rt.paneEl.addEventListener('touchstart', (e) => {
       stopInertia();
+      clearLongPress();
       if (e.touches.length !== 1) {
         startX = null;
         startY = null;
@@ -1345,6 +1397,15 @@ class ZTermApp {
       accumY = 0;
       velocity = 0;
       mode = null;
+
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null;
+        if (mode === null && rt.id === this.activeSessionId) {
+          mode = 'select';
+          navigator.vibrate?.(15);
+          this.openTextSelectOverlay();
+        }
+      }, 450);
     }, { passive: true });
 
     rt.paneEl.addEventListener('touchmove', (e) => {
@@ -1354,6 +1415,10 @@ class ZTermApp {
       const curY = t.clientY;
       const dxTotal = curX - startX;
       const dyTotal = curY - startY;
+
+      if (Math.abs(dxTotal) > 6 || Math.abs(dyTotal) > 6) {
+        clearLongPress();
+      }
 
       if (mode === null) {
         if (startX < 28 && Math.abs(dxTotal) > 10 && Math.abs(dxTotal) > Math.abs(dyTotal)) {
@@ -1385,6 +1450,7 @@ class ZTermApp {
     }, { passive: false });
 
     const finishTouch = () => {
+      clearLongPress();
       const wasScrolling = mode === 'scroll';
       const v0 = velocity;
       const buf = rt.term.buffer.active;
@@ -1540,12 +1606,8 @@ class ZTermApp {
 
     // Top bar actions
     this.el.extraKeysToggleBtn.addEventListener('click', () => this.toggleExtraKeys());
-    this.el.mouseModeBtn.addEventListener('click', () => this.toggleMouseMode());
-    this.el.copySelectionBtn.addEventListener('pointerdown', (e) => e.preventDefault());
-    this.el.copySelectionBtn.addEventListener('click', () => {
-      this.copyActiveSelection({ clear: true });
-      this.focusActiveTerminal();
-    });
+    this.el.textSelectBtn.addEventListener('click', () => this.openTextSelectOverlay());
+    this.el.textSelectCloseBtn.addEventListener('click', () => this.closeTextSelectOverlay());
     this.el.fontDecBtn.addEventListener('click', () => this.adjustFontSize(-1));
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));
     this.el.pasteBtn.addEventListener('click', () => this.pasteToActive());
@@ -1688,6 +1750,9 @@ class ZTermApp {
     );
     this.el.settingBell.addEventListener('change', (e) => updateSetting('bell', e.target.value));
     this.el.settingCopyOnSelect.addEventListener('change', (e) => updateSetting('copyOnSelect', e.target.checked));
+    this.el.settingMouseMode.addEventListener('change', (e) =>
+      updateSetting('mouseMode', e.target.checked, { relayout: true })
+    );
     this.el.settingMinimalBar.addEventListener('change', (e) =>
       updateSetting('minimalBar', e.target.checked, { relayout: true })
     );

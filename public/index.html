@@ -87,10 +87,12 @@
           <input id="upload-file-input" type="file" class="hidden" multiple accept="image/*,video/*,audio/*,.pdf,.txt,.log,.json,.md,.csv,*/*" />
           <button id="font-dec-btn" class="text-btn" title="Decrease font size" aria-label="Decrease font size">A-</button>
           <button id="font-inc-btn" class="text-btn" title="Increase font size" aria-label="Increase font size">A+</button>
-          <button id="mouse-mode-btn" class="icon-btn" title="切換終端滑鼠互動模式（關閉時滑鼠左鍵可直接選取複製文字）" aria-label="終端滑鼠模式">
+          <button id="text-select-btn" class="icon-btn" title="選取文字模式（或長按終端畫面）" aria-label="選取文字">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path>
-              <path d="M13 13l6 6"></path>
+              <path d="M5 4h14"></path>
+              <path d="M5 20h14"></path>
+              <path d="M12 4v16"></path>
+              <path d="M9 12h6"></path>
             </svg>
           </button>
           <button id="extra-keys-toggle-btn" class="icon-btn" title="Toggle Extra Keys" aria-label="Toggle Extra Keys">
@@ -129,8 +131,16 @@
       <div id="terminal-container" class="terminal-container">
         <div id="bell-flash" class="bell-flash"></div>
         <div id="drop-overlay" class="drop-overlay hidden">放開以上傳照片／檔案並貼上路徑</div>
-        <button id="copy-selection-btn" class="copy-selection-btn hidden" title="複製選取文字 (Ctrl+Shift+C)" aria-label="複製選取文字">複製</button>
         <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" title="捲動到底部 (Shift+End)" aria-label="捲動到底部">↓ 回到底部</button>
+      </div>
+
+      <!-- Native Selectable Text Overlay (for mobile long-press / touch selection) -->
+      <div id="text-select-overlay" class="text-select-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="text-select-title">
+        <div class="text-select-header">
+          <span id="text-select-title" class="text-select-title">長按並拖曳選取文字</span>
+          <button id="text-select-close-btn" class="icon-btn" aria-label="關閉選取模式">✕</button>
+        </div>
+        <pre id="text-select-content" class="text-select-content"></pre>
       </div>
 
       <!-- Termux Extra Keys Bar -->
@@ -204,6 +214,10 @@
         <div class="setting-row">
           <label id="label-setting-copy-on-select" for="setting-copy-on-select">選取文字自動複製</label>
           <input id="setting-copy-on-select" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <label id="label-setting-mouse-mode" for="setting-mouse-mode">終端滑鼠互動模式 (TUI 點擊)</label>
+          <input id="setting-mouse-mode" type="checkbox" />
         </div>
         <div class="setting-row">
           <label id="label-setting-minimal-bar" for="setting-minimal-bar">純淨 Termux 模式（隱藏頂部列）</label>

@@ -237,6 +237,26 @@ export class SessionManager extends EventEmitter {
     return this.serializeSession(session);
   }
 
+  /**
+   * Capture plain unwrapped text history from a tmux-backed session.
+   */
+  getSessionTextSnapshot(id, historyLines = 1200) {
+    const session = this.sessions.get(id);
+    if (!session || !session.tmux || !session.alive || !this.tmuxBinary) {
+      return null;
+    }
+    const safeLines = clampDimension(historyLines, 50, 5000, 1200);
+    try {
+      return execFileSync(
+        this.tmuxBinary,
+        ['capture-pane', '-p', '-J', '-S', `-${safeLines}`, '-t', session.tmuxName],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+    } catch {
+      return null;
+    }
+  }
+
   _buildPtyEnv(sessionId) {
     return {
       ...process.env,
@@ -445,6 +465,26 @@ export class SessionManager extends EventEmitter {
     });
     this.emit('sessions-changed', this.listSessions());
     return this.serializeSession(session);
+  }
+
+  /**
+   * Capture plain unwrapped text history from a tmux-backed session.
+   */
+  getSessionTextSnapshot(id, historyLines = 1200) {
+    const session = this.sessions.get(id);
+    if (!session || !session.tmux || !session.alive || !this.tmuxBinary) {
+      return null;
+    }
+    const safeLines = clampDimension(historyLines, 50, 5000, 1200);
+    try {
+      return execFileSync(
+        this.tmuxBinary,
+        ['capture-pane', '-p', '-J', '-S', `-${safeLines}`, '-t', session.tmuxName],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+    } catch {
+      return null;
+    }
   }
 
   /**

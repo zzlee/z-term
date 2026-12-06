@@ -285,6 +285,15 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
     return res.json({ ok: true });
   });
 
+  app.get('/api/sessions/:id/text', (req, res) => {
+    const session = manager.getSession(req.params.id);
+    if (!session) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const text = manager.getSessionTextSnapshot(req.params.id);
+    return res.json({ text });
+  });
+
   app.post('/api/upload', express.raw({ type: '*/*', limit: maxUploadBytes }), (req, res) => {
     const body = req.body;
     if (!Buffer.isBuffer(body) || body.length === 0) {

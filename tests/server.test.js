@@ -300,6 +300,13 @@ test('tmux-backed sessions survive server restart with same ID, name, and shell 
   await ready2;
   ws2.close();
 
+  // Verify unwrapped text snapshot endpoint for mobile text selection view
+  const textRes = await fetch(`${srv2.baseUrl}/api/sessions/${session.id}/text`);
+  assert.equal(textRes.status, 200);
+  const textData = await textRes.json();
+  assert.equal(typeof textData.text, 'string');
+  assert.ok(textData.text.includes('CHECK=alive123'));
+
   // Explicitly delete session
   const delRes = await fetch(`${srv2.baseUrl}/api/sessions/${session.id}`, { method: 'DELETE' });
   assert.equal(delRes.status, 200);
