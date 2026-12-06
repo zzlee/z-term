@@ -1132,17 +1132,26 @@ class ZTermApp {
     if (navigator.clipboard?.read) {
       try {
         const items = await navigator.clipboard.read();
-        const imageFiles = [];
+        const clipboardFiles = [];
         for (const item of items) {
-          const imgType = item.types.find((type) => type.startsWith('image/'));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-            imageFiles.push(new File([blob], `clipboard.${ext}`, { type: imgType }));
+          const mediaType = item.types.find(
+            (type) =>
+              type.startsWith('image/') ||
+              type.startsWith('audio/') ||
+              type.startsWith('video/') ||
+              type === 'application/pdf' ||
+              type === 'application/zip' ||
+              type === 'application/octet-stream'
+          );
+          if (mediaType) {
+            const blob = await item.getType(mediaType);
+            const rawSub = mediaType.split('/')[1]?.split('+')[0]?.replace(/[^a-z0-9]/gi, '') || 'bin';
+            const ext = rawSub === 'jpeg' ? 'jpg' : rawSub === 'octetstream' ? 'bin' : rawSub;
+            clipboardFiles.push(new File([blob], `clipboard.${ext}`, { type: mediaType }));
           }
         }
-        if (imageFiles.length > 0) {
-          await this.uploadAndInsertFiles(imageFiles);
+        if (clipboardFiles.length > 0) {
+          await this.uploadAndInsertFiles(clipboardFiles);
           return;
         }
       } catch {

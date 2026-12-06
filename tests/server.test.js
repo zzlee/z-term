@@ -339,6 +339,21 @@ test('POST /api/upload stores binary images/media safely inside uploadDir', asyn
   assert.ok(data.filename.endsWith('.png'));
   assert.deepEqual(readFileSync(data.path), sampleBytes);
 
+  // Non-image archive/document file keeps extension
+  const zipBytes = Buffer.from('PK\x03\x04dummy-archive');
+  const zipRes = await fetch(`${srv.baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent('build-logs.tar.gz'),
+    },
+    body: zipBytes,
+  });
+  assert.equal(zipRes.status, 201);
+  const zipData = await zipRes.json();
+  assert.ok(zipData.filename.endsWith('build-logs.tar.gz'));
+  assert.deepEqual(readFileSync(zipData.path), zipBytes);
+
   // Empty upload rejected
   const emptyRes = await fetch(`${srv.baseUrl}/api/upload`, {
     method: 'POST',

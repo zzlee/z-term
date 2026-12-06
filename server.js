@@ -84,10 +84,20 @@ const MIME_EXT_MAP = {
   'audio/mp4': '.m4a',
   'audio/ogg': '.ogg',
   'audio/wav': '.wav',
+  'audio/flac': '.flac',
+  'audio/aac': '.aac',
   'audio/webm': '.weba',
   'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/x-matroska': '.mkv',
   'video/webm': '.webm',
   'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'application/gzip': '.gz',
+  'application/x-tar': '.tar',
+  'application/json': '.json',
+  'text/csv': '.csv',
+  'text/markdown': '.md',
   'text/plain': '.txt',
 };
 
@@ -155,7 +165,7 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
   const manager = new SessionManager({ defaultCwd, tmux, tmuxPrefix, tmuxStatus });
   const eventClients = new Set();
   const resolvedUploadDir = uploadDir || process.env.ZTERM_UPLOAD_DIR || path.join(os.tmpdir(), 'zterm-uploads');
-  const maxUploadMb = Math.max(1, Number.parseInt(process.env.ZTERM_MAX_UPLOAD_MB || '25', 10) || 25);
+  const maxUploadMb = Math.max(1, Number.parseInt(process.env.ZTERM_MAX_UPLOAD_MB || '100', 10) || 100);
   const maxUploadBytes = maxUploadMb * 1024 * 1024;
   const ttlHours = Number.parseFloat(process.env.ZTERM_UPLOAD_TTL_HOURS || String(DEFAULT_UPLOAD_TTL_HOURS));
   const resolvedUploadTtlMs =
