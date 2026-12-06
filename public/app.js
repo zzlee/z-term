@@ -17,6 +17,7 @@ const DEFAULT_SETTINGS = {
   cursorBlink: true,
   extraKeysLayout: 'default',
   bell: 'visual',
+  showPromptBar: true,
   minimalBar: false,
 };
 
@@ -90,6 +91,10 @@ class ZTermApp {
       drawerSettingsBtn: document.getElementById('drawer-settings-btn'),
       extraKeysToggleBtn: document.getElementById('extra-keys-toggle-btn'),
       extraKeys: document.getElementById('extra-keys'),
+      promptToggleBtn: document.getElementById('prompt-toggle-btn'),
+      promptBar: document.getElementById('prompt-bar'),
+      promptInput: document.getElementById('prompt-input'),
+      promptSendBtn: document.getElementById('prompt-send-btn'),
       terminalContainer: document.getElementById('terminal-container'),
       bellFlash: document.getElementById('bell-flash'),
       scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
@@ -116,6 +121,7 @@ class ZTermApp {
       settingCursorBlink: document.getElementById('setting-cursor-blink'),
       settingExtraKeys: document.getElementById('setting-extra-keys'),
       settingBell: document.getElementById('setting-bell'),
+      settingPromptBar: document.getElementById('setting-prompt-bar'),
       settingMinimalBar: document.getElementById('setting-minimal-bar'),
       renameModal: document.getElementById('rename-modal'),
       renameCloseBtn: document.getElementById('rename-close-btn'),
@@ -163,6 +169,7 @@ class ZTermApp {
     this.el.settingCursorBlink.checked = Boolean(this.settings.cursorBlink);
     this.el.settingExtraKeys.value = this.settings.extraKeysLayout;
     this.el.settingBell.value = this.settings.bell;
+    this.el.settingPromptBar.checked = Boolean(this.settings.showPromptBar);
     this.el.settingMinimalBar.checked = Boolean(this.settings.minimalBar);
   }
 
@@ -194,6 +201,9 @@ class ZTermApp {
     const minimal = Boolean(this.settings.minimalBar);
     this.el.topbar.classList.toggle('hidden', minimal);
     this.el.floatingDrawerBtn.classList.toggle('hidden', !minimal);
+    const showPrompt = Boolean(this.settings.showPromptBar);
+    this.el.promptBar.classList.toggle('hidden', !showPrompt);
+    this.el.promptToggleBtn.classList.toggle('active', showPrompt);
     const hideExtra = this.settings.extraKeysLayout === 'hidden';
     this.el.extraKeys.classList.toggle('hidden', hideExtra);
     this.el.extraKeysToggleBtn.classList.toggle('active', !hideExtra);
@@ -768,12 +778,12 @@ class ZTermApp {
               this.modifiers.shift = 'off';
               this.updateModifierButtons();
             }
-            activeRt.term.focus();
+            this.focusPreferredInput();
             return;
           }
           const seq = this.applyStickyModifiers(keyDef.seq);
           this.sendInput(activeRt, seq);
-          activeRt.term.focus();
+          this.focusPreferredInput();
         };
 
         btn.addEventListener('pointerdown', (e) => {
@@ -807,7 +817,7 @@ class ZTermApp {
           if (keyDef.modifier && !longPressTriggered) {
             this.toggleModifier(keyDef.modifier);
           }
-          this.focusActiveTerminal();
+          this.focusPreferredInput();
         });
 
         btn.addEventListener('pointercancel', () => {
@@ -926,6 +936,58 @@ class ZTermApp {
       }
     } catch {
       this.showToast('Clipboard access blocked by browser');
+    }
+  }
+
+  focusPreferredInput() {
+    if (this.settings.showPromptBar && document.activeElement === this.el.promptInput) {
+      this.el.promptInput.focus();
+      return;
+    }
+    this.focusActiveTerminal();
+  }
+
+  resizePromptInput() {
+    const input = this.el.promptInput;
+    if (!input) return;
+    const prevHeight = input.style.height;
+    input.style.height = 'auto';
+    const nextHeight = `${Math.min(108, Math.max(34, input.scrollHeight))}px`;
+    input.style.height = nextHeight;
+    if (prevHeight !== nextHeight) {
+      this.fitActiveTerminal();
+    }
+  }
+
+  submitPromptInput() {
+    const rt = this.runtimes.get(this.activeSessionId);
+    if (!rt) return;
+    const text = this.el.promptInput.value;
+    if (!text) {
+      this.sendInput(rt, '\r');
+    } else if (text.includes('\n') && rt.term.modes.bracketedPasteMode) {
+      this.sendInput(rt, `\x1b[200~${text}\x1b[201~`);
+      setTimeout(() => this.sendInput(rt, '\r'), 15);
+    } else {
+      this.sendInput(rt, `${text}\r`);
+    }
+
+    this.el.promptInput.value = '';
+    this.el.promptInput.style.height = '34px';
+    rt.term.scrollToBottom();
+    this.fitActiveTerminal();
+    this.el.promptInput.focus();
+  }
+
+  togglePromptBar() {
+    this.settings.showPromptBar = !this.settings.showPromptBar;
+    saveSettings(this.settings);
+    this.syncSettingsUI();
+    this.applyLayoutSettings();
+    if (this.settings.showPromptBar) {
+      this.el.promptInput.focus();
+    } else {
+      this.focusActiveTerminal();
     }
   }
 
@@ -1198,6 +1260,7 @@ class ZTermApp {
     });
 
     // Top bar actions
+    this.el.promptToggleBtn.addEventListener('click', () => this.togglePromptBar());
     this.el.extraKeysToggleBtn.addEventListener('click', () => this.toggleExtraKeys());
     this.el.fontDecBtn.addEventListener('click', () => this.adjustFontSize(-1));
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));
@@ -1270,9 +1333,32 @@ class ZTermApp {
       updateSetting('extraKeysLayout', e.target.value, { relayout: true, extraKeys: true })
     );
     this.el.settingBell.addEventListener('change', (e) => updateSetting('bell', e.target.value));
+    this.el.settingPromptBar.addEventListener('change', (e) =>
+      updateSetting('showPromptBar', e.target.checked, { relayout: true })
+    );
     this.el.settingMinimalBar.addEventListener('change', (e) =>
       updateSetting('minimalBar', e.target.checked, { relayout: true })
     );
+
+    // Fixed bottom prompt input bar (IME-safe Enter submit)
+    let isPromptComposing = false;
+    this.el.promptInput.addEventListener('compositionstart', () => {
+      isPromptComposing = true;
+    });
+    this.el.promptInput.addEventListener('compositionend', () => {
+      isPromptComposing = false;
+    });
+    this.el.promptInput.addEventListener('input', () => this.resizePromptInput());
+    this.el.promptInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isPromptComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        this.submitPromptInput();
+      }
+    });
+    this.el.promptSendBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+    });
+    this.el.promptSendBtn.addEventListener('click', () => this.submitPromptInput());
 
     // Rename modal
     this.el.renameCloseBtn.addEventListener('click', () => this.closeRenameModal());
@@ -1313,10 +1399,18 @@ class ZTermApp {
 
     window.addEventListener('resize', () => this.fitActiveTerminal());
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => {
-        this.el.app.style.height = `${window.visualViewport.height}px`;
+      const syncVisualViewport = () => {
+        const vv = window.visualViewport;
+        this.el.app.style.height = `${vv.height}px`;
+        this.el.app.style.top = `${vv.offsetTop}px`;
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
         this.fitActiveTerminal();
-      });
+      };
+      window.visualViewport.addEventListener('resize', syncVisualViewport);
+      window.visualViewport.addEventListener('scroll', syncVisualViewport);
+      syncVisualViewport();
     }
 
     // Touch swipe from left edge to open drawer (Termux gesture!)

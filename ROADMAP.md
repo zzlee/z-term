@@ -7,11 +7,10 @@
 ## P0：Vibe Coding 核心體驗
 
 ### 1. Prompt Composer（獨立輸入欄 / 語音輸入區）
-- **背景**：在手機上直接對著 `xterm.js` 使用中文輸入法（IME）或語音轉文字，容易出現組字異常與多行編輯困難。
-- **規劃**：
-  - 在 Extra Keys 上方加入可收合的原生 `<textarea>` 輸入欄，支援完整中文 IME、語音辨識、多行草稿。
-  - 提供 **Send** 與 **Send + Enter** 按鈕。
+- **已實作基礎版**：底部固定輸入欄（`#prompt-bar`），不隨終端輸出捲動、支援中文 IME、多行 `Shift+Enter` 與 `bracketedPasteMode`。
+- **後續加強**：
   - 內建常用快速指令膠囊（如 `continue`、`run tests`、`/compact`、`y`、`n`）。
+  - 草稿與指令歷史記錄（輸入框內快速切換先前送出的 prompt）。
 
 ### 2. 圖片 / 截圖直接上傳貼上
 - **背景**：Vibe coding 常需要將報錯截圖或 UI 截圖傳給終端機內的 AI CLI，目前僅支援純文字貼上。
