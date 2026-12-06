@@ -177,7 +177,7 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
   }, UPLOAD_CLEANUP_INTERVAL_MS);
   uploadCleanupInterval.unref();
 
-  app.use(express.json({ limit: '64kb' }));
+  app.use('/api/sessions', express.json({ limit: '64kb' }));
 
   app.use((_req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY');
@@ -306,12 +306,13 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
 
   app.post('/api/upload', express.raw({ type: '*/*', limit: maxUploadBytes }), (req, res) => {
     const body = req.body;
-    if (!Buffer.isBuffer(body) || body.length === 0) {
+    if (!Buffer.isBuffer(body) || (body.length === 0 && !req.headers['x-filename'])) {
       return res.status(400).json({ error: 'Empty file payload' });
     }
     try {
       mkdirSync(resolvedUploadDir, { recursive: true });
-      const filename = buildUploadFilename(req.headers['x-filename'], req.headers['content-type']);
+      const originalMime = req.headers['x-mime-type'] || req.headers['content-type'];
+      const filename = buildUploadFilename(req.headers['x-filename'], originalMime);
       const destPath = path.join(resolvedUploadDir, filename);
       writeFileSync(destPath, body);
       return res.status(201).json({
@@ -319,7 +320,7 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
         path: destPath,
         filename,
         size: body.length,
-        mime: String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
+        mime: String(originalMime || 'application/octet-stream').split(';')[0].trim(),
       });
     } catch (err) {
       return res.status(500).json({ error: err.message || 'Failed to store uploaded file' });

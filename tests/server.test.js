@@ -354,6 +354,22 @@ test('POST /api/upload stores binary images/media safely inside uploadDir', asyn
   assert.ok(zipData.filename.endsWith('build-logs.tar.gz'));
   assert.deepEqual(readFileSync(zipData.path), zipBytes);
 
+  // Non-image JSON file with application/json Content-Type must not be swallowed by JSON middleware
+  const jsonBytes = Buffer.from('{"hello":"world","count":42}\n');
+  const jsonRes = await fetch(`${srv.baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Filename': 'config.json',
+    },
+    body: jsonBytes,
+  });
+  assert.equal(jsonRes.status, 201);
+  const jsonData = await jsonRes.json();
+  assert.equal(jsonData.mime, 'application/json');
+  assert.ok(jsonData.filename.endsWith('config.json'));
+  assert.deepEqual(readFileSync(jsonData.path), jsonBytes);
+
   // Empty upload rejected
   const emptyRes = await fetch(`${srv.baseUrl}/api/upload`, {
     method: 'POST',

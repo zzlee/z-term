@@ -1074,8 +1074,10 @@ class ZTermApp {
   }
 
   async uploadFileBlob(blob, filename) {
+    const payload = await blob.arrayBuffer();
     const headers = {
-      'Content-Type': blob.type || 'application/octet-stream',
+      'Content-Type': 'application/octet-stream',
+      'X-Mime-Type': blob.type || 'application/octet-stream',
       'X-Filename': encodeURIComponent(filename || 'upload'),
     };
     if (this.token) {
@@ -1084,7 +1086,7 @@ class ZTermApp {
     const res = await fetch('/api/upload', {
       method: 'POST',
       headers,
-      body: blob,
+      body: payload,
     });
     if (res.status === 401) {
       this.showAuthModal();
