@@ -14,6 +14,7 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
+import { DaemonClient } from './src/daemon-client.js';
 import { SessionManager, resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -159,11 +160,38 @@ export function cleanupOldUploads(uploadDir, maxAgeMs = DEFAULT_UPLOAD_TTL_HOURS
 /**
  * Create the Express + WebSocket server instance for z-term.
  */
-export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatus, uploadDir, uploadTtlMs } = {}) {
+export function createAppServer({
+  defaultCwd,
+  token,
+  daemon,
+  daemonSocket,
+  autoSpawnDaemon = true,
+  tmux,
+  tmuxPrefix,
+  tmuxStatus,
+  uploadDir,
+  uploadTtlMs,
+} = {}) {
   const app = express();
   const server = http.createServer(app);
-  const manager = new SessionManager({ defaultCwd, tmux, tmuxPrefix, tmuxStatus });
+  const useDaemon = daemon !== undefined ? Boolean(daemon) : process.env.ZTERM_DAEMON !== '0';
+  const daemonClient = useDaemon
+    ? new DaemonClient({ socketPath: daemonSocket, autoSpawn: autoSpawnDaemon, defaultCwd })
+    : null;
+  const manager = new SessionManager({
+    defaultCwd,
+    tmux: tmux ?? false,
+    restoreTmux: tmux !== false,
+    tmuxPrefix,
+    tmuxStatus,
+  });
   const eventClients = new Set();
+
+  if (daemonClient) {
+    daemonClient.ensureConnected().catch((err) => {
+      console.warn('Initial z-termd connection warning:', err.message);
+    });
+  }
   const resolvedUploadDir = uploadDir || process.env.ZTERM_UPLOAD_DIR || path.join(os.tmpdir(), 'zterm-uploads');
   const maxUploadMb = Math.max(1, Number.parseInt(process.env.ZTERM_MAX_UPLOAD_MB || '100', 10) || 100);
   const maxUploadBytes = maxUploadMb * 1024 * 1024;
@@ -248,51 +276,98 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
     return next();
   });
 
-  app.get('/api/health', (_req, res) => {
+  function listAllSessions() {
+    const daemonSessions = daemonClient ? daemonClient.listSessions() : [];
+    const localSessions = manager.listSessions();
+    return [...daemonSessions, ...localSessions];
+  }
+
+  function hasSessionAnywhere(id) {
+    return Boolean(daemonClient?.hasSession(id) || manager.getSession(id));
+  }
+
+  app.get('/api/health', async (_req, res) => {
+    if (daemonClient) {
+      try {
+        await daemonClient.syncSessions();
+      } catch {
+        // Ignore if daemon not ready
+      }
+    }
     res.json({
       ok: true,
-      sessions: manager.listSessions().length,
+      sessions: listAllSessions().length,
       authRequired: Boolean(token),
+      daemonEnabled: Boolean(daemonClient),
       tmuxEnabled: manager.tmuxEnabled,
     });
   });
 
-  app.get('/api/sessions', (_req, res) => {
+  app.get('/api/sessions', async (_req, res) => {
+    if (daemonClient) {
+      try {
+        await daemonClient.syncSessions();
+      } catch {
+        // Ignore if daemon starting
+      }
+    }
     manager.refreshTmuxStates();
     res.json({
-      sessions: manager.listSessions(),
+      sessions: listAllSessions(),
       defaultShell: resolveDefaultShell(),
       failsafeShell: resolveFailsafeShell(),
       defaultCwd: manager.defaultCwd,
+      daemonEnabled: Boolean(daemonClient),
       tmuxEnabled: manager.tmuxEnabled,
     });
   });
 
-  app.post('/api/sessions', (req, res) => {
+  app.post('/api/sessions', async (req, res) => {
     const { name, cols, rows, cwd, failsafe, tmux } = req.body || {};
     try {
-      const session = manager.createSession({ name, cols, rows, cwd, failsafe, tmux });
+      const session =
+        daemonClient && tmux !== true
+          ? await daemonClient.createSession({ name, cols, rows, cwd, failsafe })
+          : manager.createSession({ name, cols, rows, cwd, failsafe, tmux });
       res.status(201).json({ session });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Failed to spawn PTY session' });
     }
   });
 
-  app.patch('/api/sessions/:id', (req, res) => {
+  app.patch('/api/sessions/:id', async (req, res) => {
     const { name } = req.body || {};
-    const updated = manager.renameSession(req.params.id, name);
-    if (!updated) {
-      return res.status(404).json({ error: 'Session not found' });
+    const id = req.params.id;
+    try {
+      if (daemonClient?.hasSession(id)) {
+        const updated = await daemonClient.renameSession(id, name);
+        return res.json({ session: updated });
+      }
+      const updated = manager.renameSession(id, name);
+      if (!updated) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      return res.json({ session: updated });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Rename failed' });
     }
-    return res.json({ session: updated });
   });
 
-  app.delete('/api/sessions/:id', (req, res) => {
-    const removed = manager.killSession(req.params.id);
-    if (!removed) {
-      return res.status(404).json({ error: 'Session not found' });
+  app.delete('/api/sessions/:id', async (req, res) => {
+    const id = req.params.id;
+    try {
+      if (daemonClient?.hasSession(id)) {
+        await daemonClient.killSession(id);
+        return res.json({ ok: true });
+      }
+      const removed = manager.killSession(id);
+      if (!removed) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Delete failed' });
     }
-    return res.json({ ok: true });
   });
 
   app.get('/api/sessions/:id/text', (req, res) => {
@@ -337,9 +412,9 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
   const termWss = new WebSocketServer({ noServer: true });
   const eventsWss = new WebSocketServer({ noServer: true });
 
-  function broadcastSessionsUpdate(sessions) {
+  function broadcastSessionsUpdate() {
     if (eventClients.size === 0) return;
-    const payload = JSON.stringify({ type: 'sessions', sessions });
+    const payload = JSON.stringify({ type: 'sessions', sessions: listAllSessions() });
     for (const ws of eventClients) {
       if (ws.readyState === ws.OPEN) {
         ws.send(payload);
@@ -348,27 +423,26 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
   }
 
   manager.on('sessions-changed', broadcastSessionsUpdate);
+  if (daemonClient) {
+    daemonClient.on('sessions-changed', broadcastSessionsUpdate);
+  }
 
   // Periodically refresh foreground process titles while UI event listeners are connected
   let titleSnapshot = '';
   const processPollInterval = setInterval(() => {
     if (eventClients.size === 0 || manager.sessions.size === 0) return;
     manager.refreshTmuxStates();
-    const list = manager.listSessions();
+    const list = listAllSessions();
     const signature = list.map((s) => `${s.id}:${s.processTitle}:${s.alive}`).join('|');
     if (signature !== titleSnapshot) {
       titleSnapshot = signature;
-      broadcastSessionsUpdate(list);
+      broadcastSessionsUpdate();
     }
   }, 2000);
   processPollInterval.unref();
 
-  termWss.on('connection', (ws, _req, sessionId) => {
-    const session = manager.attachClient(sessionId, ws);
-    if (!session) {
-      ws.close(4004, 'Session not found');
-      return;
-    }
+  termWss.on('connection', async (ws, _req, sessionId) => {
+    const isDaemonSession = Boolean(daemonClient?.hasSession(sessionId));
 
     ws.on('message', (raw) => {
       let msg;
@@ -380,9 +454,17 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
       if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        manager.writeSession(sessionId, msg.data);
+        if (isDaemonSession) {
+          daemonClient.writeSession(sessionId, msg.data);
+        } else {
+          manager.writeSession(sessionId, msg.data);
+        }
       } else if (msg.type === 'resize') {
-        manager.resizeSession(sessionId, msg.cols, msg.rows);
+        if (isDaemonSession) {
+          daemonClient.resizeSession(sessionId, msg.cols, msg.rows);
+        } else {
+          manager.resizeSession(sessionId, msg.cols, msg.rows);
+        }
       } else if (msg.type === 'ping') {
         if (ws.readyState === ws.OPEN) {
           ws.send(JSON.stringify({ type: 'pong' }));
@@ -391,19 +473,43 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
     });
 
     ws.on('close', () => {
-      manager.detachClient(sessionId, ws);
+      if (isDaemonSession) {
+        daemonClient.detachClient(sessionId, ws);
+      } else {
+        manager.detachClient(sessionId, ws);
+      }
     });
+
+    try {
+      const session = isDaemonSession
+        ? await daemonClient.attachClient(sessionId, ws)
+        : manager.attachClient(sessionId, ws);
+      if (!session) {
+        ws.close(4004, 'Session not found');
+      }
+    } catch {
+      ws.close(4004, 'Session unavailable');
+    }
   });
 
-  eventsWss.on('connection', (ws) => {
+  eventsWss.on('connection', async (ws) => {
     eventClients.add(ws);
-    ws.send(JSON.stringify({ type: 'sessions', sessions: manager.listSessions() }));
+    if (daemonClient) {
+      try {
+        await daemonClient.syncSessions();
+      } catch {
+        // Ignore
+      }
+    }
+    if (ws.readyState === ws.OPEN) {
+      ws.send(JSON.stringify({ type: 'sessions', sessions: listAllSessions() }));
+    }
     ws.on('close', () => {
       eventClients.delete(ws);
     });
   });
 
-  server.on('upgrade', (req, socket, head) => {
+  server.on('upgrade', async (req, socket, head) => {
     const clientIp = req.socket.remoteAddress || 'unknown';
     if (token && isRateLimited(clientIp)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
@@ -436,7 +542,14 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
     const match = pathname.match(/^\/ws\/term\/([^/]+)$/);
     if (match) {
       const sessionId = decodeURIComponent(match[1]);
-      if (!manager.getSession(sessionId)) {
+      if (daemonClient && !hasSessionAnywhere(sessionId)) {
+        try {
+          await daemonClient.syncSessions();
+        } catch {
+          // Ignore
+        }
+      }
+      if (!hasSessionAnywhere(sessionId)) {
         socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
         socket.destroy();
         return;
@@ -454,6 +567,9 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
   const closeAll = ({ preserveTmux = true } = {}) => {
     clearInterval(processPollInterval);
     clearInterval(uploadCleanupInterval);
+    if (daemonClient) {
+      daemonClient.close();
+    }
     if (preserveTmux) {
       manager.detachAll();
     } else {

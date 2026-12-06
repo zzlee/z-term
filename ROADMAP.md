@@ -23,8 +23,11 @@
   - 偵測 Terminal Bell（`BEL`）與「高輸出後進入靜默（Idle）」事件。
   - 在側邊欄 Session 清單顯示未讀提醒紅點或狀態指示燈。
 
-### 4. Session 持久化（`tmux` 整合）（已完成）
-- 已預設整合 `tmux` 後端（`zterm-*` 命名工作階段）：`z-term` 重啟時僅 detach 而不關閉工作階段，並於重啟後自動接回原 ID、自訂名稱與背景行程；`FAILSAFE` 維持直接 `/bin/sh` 不經 `tmux`；`systemd` 服務設定 `KillMode=process`。
+### 4. Session 持久化（`z-termd` 專用原生 PTY 常駐行程）（已完成）
+- **架構升級**：改以獨立的 Web-native PTY 常駐程式 `z-termd`（`daemon.js`，Unix socket `~/.local/state/z-term/daemon.sock` + `z-termd.service`）取代 `tmux` 作為預設持久化後端：
+  - **保留原生瀏覽器操作體驗**：終端保持在原生 `normal` buffer，滑鼠左鍵拖曳選字、手機慣性捲動與長按選字不再被 `tmux` copy-mode / alternate-screen 劫持，右上角也不會出現 `tmux` 黃色頁籤 `[0/N]`。
+  - **無縫重啟與增量補齊**：每個工作階段維持 512 KB scrollback ring buffer 與單調遞增 `seq`／`scrollbackStartSeq`，重連或重啟 `z-term.service` 時只補送遺漏位元組，不重置 `xterm.js` 捲動位置。
+  - **向下相容過渡**：現存舊版 `zterm-*` `tmux` 工作階段仍會自動探索顯示於側欄，待使用者關閉後自然退休。
 
 ---
 

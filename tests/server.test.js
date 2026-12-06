@@ -7,7 +7,7 @@ import WebSocket from 'ws';
 import { cleanupOldUploads, createAppServer } from '../server.js';
 
 async function startTestServer(options = {}) {
-  const ctx = createAppServer({ tmux: false, ...options });
+  const ctx = createAppServer({ daemon: false, tmux: false, ...options });
   await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
   const { port } = ctx.server.address();
   return {

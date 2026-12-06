@@ -64,18 +64,19 @@ function clampDimension(value, min, max, fallback) {
  * and attached WebSocket clients.
  */
 export class SessionManager extends EventEmitter {
-  constructor({ defaultCwd, tmux, tmuxPrefix = 'zterm-', tmuxStatus = false } = {}) {
+  constructor({ defaultCwd, tmux, restoreTmux, tmuxPrefix = 'zterm-', tmuxStatus = false } = {}) {
     super();
     this.sessions = new Map();
     this.nextIndex = 1;
     this.defaultCwd = defaultCwd || process.env.HOME || os.homedir() || process.cwd();
-    const wantTmux = tmux !== undefined ? Boolean(tmux) : process.env.ZTERM_TMUX !== '0';
-    this.tmuxBinary = wantTmux ? resolveTmuxBinary() : null;
-    this.tmuxEnabled = Boolean(this.tmuxBinary);
+    const wantCreateTmux = tmux !== undefined ? Boolean(tmux) : process.env.ZTERM_TMUX !== '0';
+    const wantRestoreTmux = restoreTmux !== undefined ? Boolean(restoreTmux) : wantCreateTmux;
+    this.tmuxBinary = wantCreateTmux || wantRestoreTmux ? resolveTmuxBinary() : null;
+    this.tmuxEnabled = Boolean(wantCreateTmux && this.tmuxBinary);
     this.tmuxPrefix = tmuxPrefix;
     this.tmuxStatus = Boolean(tmuxStatus || process.env.ZTERM_TMUX_STATUS === 'on');
 
-    if (this.tmuxEnabled) {
+    if (wantRestoreTmux && this.tmuxBinary) {
       this.restoreTmuxSessions();
     }
   }

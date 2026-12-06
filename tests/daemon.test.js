@@ -1,0 +1,213 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import WebSocket from 'ws';
+import { startDaemon } from '../daemon.js';
+import { createAppServer } from '../server.js';
+
+function waitForMessage(ws, predicate, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.off('message', onMsg);
+      reject(new Error('Timed out waiting for WebSocket message'));
+    }, timeoutMs);
+
+    function onMsg(raw) {
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (predicate(parsed)) {
+        clearTimeout(timer);
+        ws.off('message', onMsg);
+        resolve(parsed);
+      }
+    }
+
+    ws.on('message', onMsg);
+  });
+}
+
+function collectOutputUntil(ws, matchText, timeoutMs = 5000) {
+  let acc = '';
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.off('message', onMsg);
+      reject(new Error(`Timed out waiting for output containing ${JSON.stringify(matchText)}; got ${JSON.stringify(acc.slice(-300))}`));
+    }, timeoutMs);
+
+    function onMsg(raw) {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (msg.type === 'init' && msg.scrollback) {
+        acc += msg.scrollback;
+      } else if (msg.type === 'output' && msg.data) {
+        acc += msg.data;
+      }
+      if (acc.includes(matchText)) {
+        clearTimeout(timer);
+        ws.off('message', onMsg);
+        resolve(acc);
+      }
+    }
+
+    ws.on('message', onMsg);
+  });
+}
+
+async function startServerWithDaemon(socketPath) {
+  const ctx = createAppServer({
+    daemon: true,
+    daemonSocket: socketPath,
+    autoSpawnDaemon: false,
+    tmux: false,
+  });
+  await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
+  const { port } = ctx.server.address();
+  return {
+    ...ctx,
+    baseUrl: `http://127.0.0.1:${port}`,
+    wsBaseUrl: `ws://127.0.0.1:${port}`,
+  };
+}
+
+test('z-termd persists native PTY sessions, scrollback, and env across server restarts', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-daemon-test-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  let srv1 = null;
+  let srv2 = null;
+
+  try {
+    srv1 = await startServerWithDaemon(socketPath);
+
+    const healthRes = await fetch(`${srv1.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.daemonEnabled, true);
+
+    const createRes = await fetch(`${srv1.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'web-pty', failsafe: true }),
+    });
+    assert.equal(createRes.status, 201);
+    const { session: created } = await createRes.json();
+    assert.equal(created.tmux, false);
+    assert.equal(created.name, 'web-pty');
+
+    const ws1 = new WebSocket(`${srv1.wsBaseUrl}/ws/term/${created.id}`);
+    const init1 = await waitForMessage(ws1, (m) => m.type === 'init');
+    assert.equal(init1.session.id, created.id);
+    assert.equal(typeof init1.seq, 'number');
+    assert.equal(typeof init1.scrollbackStartSeq, 'number');
+
+    const markerPromise = collectOutputUntil(ws1, 'BEFORE_RESTART_OK');
+    ws1.send(JSON.stringify({
+      type: 'input',
+      data: 'export ZTERM_SURVIVE="still-alive-42"\nprintf "%s%s\\n" "BEFORE_RESTART" "_OK"\n',
+    }));
+    await markerPromise;
+
+    const ws1Closed = new Promise((resolve) => ws1.once('close', resolve));
+    // Simulate z-term.service restart while z-termd stays running
+    await srv1.closeAll();
+    srv1 = null;
+    await ws1Closed;
+
+    srv2 = await startServerWithDaemon(socketPath);
+    const listRes = await fetch(`${srv2.baseUrl}/api/sessions`);
+    assert.equal(listRes.status, 200);
+    const listed = await listRes.json();
+    assert.equal(listed.daemonEnabled, true);
+    assert.equal(listed.sessions.length, 1);
+    assert.equal(listed.sessions[0].id, created.id);
+    assert.equal(listed.sessions[0].name, 'web-pty');
+    assert.equal(listed.sessions[0].alive, true);
+    assert.equal(listed.sessions[0].tmux, false);
+
+    const ws2 = new WebSocket(`${srv2.wsBaseUrl}/ws/term/${created.id}`);
+    const init2 = await waitForMessage(ws2, (m) => m.type === 'init');
+    assert.ok(init2.scrollback.includes('BEFORE_RESTART_OK'));
+    assert.equal(init2.seq - init2.scrollbackStartSeq, init2.scrollback.length);
+
+    const afterPromise = collectOutputUntil(ws2, 'AFTER:still-alive-42');
+    ws2.send(JSON.stringify({
+      type: 'input',
+      data: 'echo "AFTER:$ZTERM_SURVIVE"\n',
+    }));
+    await afterPromise;
+    ws2.close();
+
+    const renameRes = await fetch(`${srv2.baseUrl}/api/sessions/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'web-pty-renamed' }),
+    });
+    assert.equal(renameRes.status, 200);
+    const { session: renamed } = await renameRes.json();
+    assert.equal(renamed.name, 'web-pty-renamed');
+
+    const delRes = await fetch(`${srv2.baseUrl}/api/sessions/${created.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+
+    const listAfterDel = await (await fetch(`${srv2.baseUrl}/api/sessions`)).json();
+    assert.equal(listAfterDel.sessions.length, 0);
+  } finally {
+    if (srv1) await srv1.closeAll();
+    if (srv2) await srv2.closeAll();
+    await daemon.closeDaemon();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('z-termd tracks monotonic seq across 512KB scrollback wrap', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-daemon-wrap-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  let srv = null;
+
+  try {
+    srv = await startServerWithDaemon(socketPath);
+    const createRes = await fetch(`${srv.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'wrap-test', failsafe: true }),
+    });
+    const { session: created } = await createRes.json();
+
+    const ws1 = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}`);
+    await waitForMessage(ws1, (m) => m.type === 'init');
+
+    const donePromise = collectOutputUntil(ws1, 'WRAP_DONE_999', 10000);
+    // Generate > 600KB of output rapidly to exceed the 512KB ring buffer
+    ws1.send(JSON.stringify({
+      type: 'input',
+      data: `${JSON.stringify(process.execPath)} -e 'for (let i = 0; i < 9500; i++) console.log(i + ":" + "0123456789abcdef".repeat(4)); console.log("WRAP_" + "DONE_999");'\n`,
+    }));
+    await donePromise;
+    ws1.close();
+
+    const ws2 = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}`);
+    const init2 = await waitForMessage(ws2, (m) => m.type === 'init');
+    assert.ok(init2.scrollbackStartSeq > 0, `expected scrollbackStartSeq > 0, got ${init2.scrollbackStartSeq}`);
+    assert.equal(init2.scrollback.length, 512 * 1024);
+    assert.equal(init2.seq - init2.scrollbackStartSeq, init2.scrollback.length);
+    assert.ok(init2.scrollback.includes('WRAP_DONE_999'));
+    ws2.close();
+  } finally {
+    if (srv) await srv.closeAll();
+    await daemon.closeDaemon();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

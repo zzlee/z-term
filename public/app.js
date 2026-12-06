@@ -723,9 +723,23 @@ class ZTermApp {
         return;
       }
       if (msg.type === 'init') {
-        if (!rt.initialized && msg.scrollback) {
-          rt.term.reset();
-          rt.term.write(msg.scrollback);
+        const hasSeq = typeof msg.seq === 'number' && typeof msg.scrollbackStartSeq === 'number';
+        if (!rt.initialized) {
+          if (msg.scrollback) {
+            rt.term.reset();
+            rt.term.write(msg.scrollback);
+          }
+          rt.lastSeq = hasSeq ? msg.seq : (msg.scrollback ? msg.scrollback.length : 0);
+        } else if (hasSeq) {
+          const prevSeq = rt.lastSeq ?? 0;
+          if (prevSeq >= msg.scrollbackStartSeq && prevSeq < msg.seq) {
+            const delta = msg.scrollback.slice(prevSeq - msg.scrollbackStartSeq);
+            if (delta) rt.term.write(delta);
+          } else if (prevSeq < msg.scrollbackStartSeq && msg.scrollback) {
+            rt.term.reset();
+            rt.term.write(msg.scrollback);
+          }
+          rt.lastSeq = msg.seq;
         }
         rt.initialized = true;
         if (rt.id === this.activeSessionId) {
@@ -738,6 +752,11 @@ class ZTermApp {
         }
       } else if (msg.type === 'output' && typeof msg.data === 'string') {
         rt.term.write(msg.data);
+        if (typeof msg.seq === 'number') {
+          rt.lastSeq = msg.seq;
+        } else {
+          rt.lastSeq = (rt.lastSeq || 0) + msg.data.length;
+        }
       } else if (msg.type === 'exit') {
         this.showToast(this.t().toastExited(msg.exitCode));
       }
