@@ -36,8 +36,9 @@
 ### 6. 可點擊檔案路徑（`file:line:col`）與程式碼 / Diff 預覽
 - 透過 `term.registerLinkProvider()` 辨識終端輸出的檔案路徑與行號，點擊後開啟唯讀程式碼或 `git diff` 側欄預覽。
 
-### 7. OSC 52 剪貼簿同步與 Copy-on-Select
-- 解析遠端 `tmux` / `neovim` 發出的 OSC 52（`\x1b]52;c;...`）序列寫入瀏覽器剪貼簿，並提供「選取即複製」選項與手機選字輔助模式。
+### 7. OSC 52 剪貼簿同步與滑鼠選取複製（已完成）
+- 預設關閉終端滑鼠攔截（`select-mode`），讓滑鼠左鍵在 `tmux` / TUI 內也能直接拖曳選字並自動複製（`copyOnSelect`），同時保留滾輪捲動、浮動「複製選取文字」按鈕、`Ctrl+Shift+C`／有選字時 `Ctrl+C`，並透過頂部滑鼠圖示按鈕或按住 `Shift` 切換 TUI 滑鼠互動。
+- 已於 `tmux` 啟用 `set-clipboard on` 並註冊 `xterm.js` OSC 52 解析器，同步遠端複製到本機剪貼簿。
 
 ### 8. Session Drawer 即時工作目錄與 Git 分支顯示
 - 結合 OSC 7 / OSC 3008 或 `/proc/<pid>/cwd`，在側邊欄顯示 `repo-name (branch) · process`。

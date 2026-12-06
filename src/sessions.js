@@ -194,6 +194,7 @@ export class SessionManager extends EventEmitter {
           ';', 'set-option', '-t', id, '@zterm_name', displayName,
           ';', 'set-option', '-t', id, '@zterm_index', String(index),
           ';', 'set-option', '-t', id, 'mouse', 'on',
+          ';', 'set-option', '-t', id, 'set-clipboard', 'on',
           ';', 'set-option', '-t', id, 'history-limit', '10000',
           ';', 'set-option', '-t', id, 'status', this.tmuxStatus ? 'on' : 'off',
         ],

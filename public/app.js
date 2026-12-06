@@ -19,6 +19,8 @@ const DEFAULT_SETTINGS = {
   cursorBlink: true,
   extraKeysLayout: 'default',
   bell: 'visual',
+  copyOnSelect: true,
+  mouseMode: false,
   minimalBar: false,
 };
 
@@ -93,11 +95,11 @@ class ZTermApp {
       drawerSectionLabel: document.getElementById('drawer-section-label'),
       drawerKeyboardBtn: document.getElementById('drawer-keyboard-btn'),
       drawerSettingsBtn: document.getElementById('drawer-settings-btn'),
-      extraKeysToggleBtn: document.getElementById('extra-keys-toggle-btn'),
       extraKeys: document.getElementById('extra-keys'),
       terminalContainer: document.getElementById('terminal-container'),
       bellFlash: document.getElementById('bell-flash'),
       dropOverlay: document.getElementById('drop-overlay'),
+      copySelectionBtn: document.getElementById('copy-selection-btn'),
       scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
       toast: document.getElementById('toast'),
       searchToggleBtn: document.getElementById('search-toggle-btn'),
@@ -113,6 +115,8 @@ class ZTermApp {
       uploadFileInput: document.getElementById('upload-file-input'),
       fontDecBtn: document.getElementById('font-dec-btn'),
       fontIncBtn: document.getElementById('font-inc-btn'),
+      mouseModeBtn: document.getElementById('mouse-mode-btn'),
+      extraKeysToggleBtn: document.getElementById('extra-keys-toggle-btn'),
       settingsBtn: document.getElementById('settings-btn'),
       settingsModal: document.getElementById('settings-modal'),
       settingsTitle: document.getElementById('settings-title'),
@@ -126,6 +130,7 @@ class ZTermApp {
       settingCursorBlink: document.getElementById('setting-cursor-blink'),
       settingExtraKeys: document.getElementById('setting-extra-keys'),
       settingBell: document.getElementById('setting-bell'),
+      settingCopyOnSelect: document.getElementById('setting-copy-on-select'),
       settingMinimalBar: document.getElementById('setting-minimal-bar'),
       renameModal: document.getElementById('rename-modal'),
       renameCloseBtn: document.getElementById('rename-close-btn'),
@@ -182,6 +187,7 @@ class ZTermApp {
     this.el.dropOverlay.textContent = tr.dropHint;
     this.el.fontDecBtn.title = tr.fontDecTitle;
     this.el.fontIncBtn.title = tr.fontIncTitle;
+    this.el.mouseModeBtn.title = tr.mouseModeTitle;
     this.el.extraKeysToggleBtn.title = tr.extraKeysToggleTitle;
     this.el.settingsBtn.title = tr.settingsBtn;
 
@@ -194,6 +200,8 @@ class ZTermApp {
 
     this.el.scrollBottomBtn.textContent = tr.scrollBottom;
     this.el.scrollBottomBtn.title = tr.scrollBottomTitle;
+    this.el.copySelectionBtn.textContent = tr.copySelection;
+    this.el.copySelectionBtn.title = tr.copySelectionTitle;
 
     this.el.settingsTitle.textContent = tr.settingsTitle;
     const setText = (id, text) => {
@@ -208,6 +216,7 @@ class ZTermApp {
     setText('label-setting-cursor-blink', tr.settingCursorBlink);
     setText('label-setting-extra-keys', tr.settingExtraKeys);
     setText('label-setting-bell', tr.settingBell);
+    setText('label-setting-copy-on-select', tr.settingCopyOnSelect);
     setText('label-setting-minimal-bar', tr.settingMinimalBar);
 
     const hintEl = document.getElementById('settings-hint');
@@ -274,6 +283,7 @@ class ZTermApp {
     this.el.settingCursorBlink.checked = Boolean(this.settings.cursorBlink);
     this.el.settingExtraKeys.value = this.settings.extraKeysLayout;
     this.el.settingBell.value = this.settings.bell;
+    this.el.settingCopyOnSelect.checked = Boolean(this.settings.copyOnSelect);
     this.el.settingMinimalBar.checked = Boolean(this.settings.minimalBar);
   }
 
@@ -305,6 +315,9 @@ class ZTermApp {
     const minimal = Boolean(this.settings.minimalBar);
     this.el.topbar.classList.toggle('hidden', minimal);
     this.el.floatingDrawerBtn.classList.toggle('hidden', !minimal);
+    const mouseMode = Boolean(this.settings.mouseMode);
+    this.el.mouseModeBtn.classList.toggle('active', mouseMode);
+    this.el.terminalContainer.classList.toggle('select-mode', !mouseMode);
     const hideExtra = this.settings.extraKeysLayout === 'hidden';
     this.el.extraKeys.classList.toggle('hidden', hideExtra);
     this.el.extraKeysToggleBtn.classList.toggle('active', !hideExtra);
@@ -527,6 +540,7 @@ class ZTermApp {
       smoothScrollDuration: 0,
       overviewRuler: { width: 10 },
       macOptionIsMeta: true,
+      macOptionClickForcesSelection: true,
       rightClickSelectsWord: true,
     });
 
@@ -560,10 +574,11 @@ class ZTermApp {
 
       // Copy / Paste shortcuts
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
-        const sel = term.getSelection();
-        if (sel) {
-          navigator.clipboard?.writeText(sel).then(() => this.showToast(this.t().toastCopied));
-        }
+        this.copyActiveSelection({ clear: false });
+        return false;
+      }
+      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'KeyC' && term.hasSelection()) {
+        this.copyActiveSelection({ clear: true });
         return false;
       }
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') {
@@ -635,21 +650,41 @@ class ZTermApp {
     term.onScroll(() => {
       if (rt.id === this.activeSessionId) {
         this.updateScrollBottomButton(rt);
+    this.updateCopySelectionButton(rt);
       }
     });
 
     term.onWriteParsed(() => {
       if (rt.id === this.activeSessionId) {
         this.updateScrollBottomButton(rt);
+    this.updateCopySelectionButton(rt);
       }
     });
 
     this.bindTouchScroll(rt);
+    this.bindMouseSelection(rt);
+
+    // OSC 52 clipboard sync (for tmux / neovim / remote tools)
+    term.parser.registerOscHandler(52, (data) => {
+      const idx = data.indexOf(';');
+      if (idx === -1) return false;
+      const b64 = data.slice(idx + 1).trim();
+      if (!b64 || b64 === '?') return false;
+      try {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const text = new TextDecoder('utf-8').decode(bytes);
+        if (text && navigator.clipboard) {
+          navigator.clipboard.writeText(text).then(() => this.showToast(this.t().toastCopied)).catch(() => {});
+        }
+      } catch {
+        // Ignore malformed base64
+      }
+      return true;
+    });
 
     term.onSelectionChange(() => {
-      const sel = term.getSelection();
-      if (sel && navigator.clipboard && document.hasFocus()) {
-        // Optional: keep explicit copy on Ctrl+Shift+C or context menu, avoid overwriting clipboard unexpectedly
+      if (rt.id === this.activeSessionId) {
+        this.updateCopySelectionButton(rt);
       }
     });
 
@@ -732,6 +767,10 @@ class ZTermApp {
         // Ignore
       }
     }
+    if (rt._onDocMouseUp) {
+      document.removeEventListener('mouseup', rt._onDocMouseUp);
+      rt._onDocMouseUp = null;
+    }
     rt.term.dispose();
     rt.paneEl.remove();
     this.runtimes.delete(id);
@@ -749,6 +788,7 @@ class ZTermApp {
     this.renderSessionList();
     this.updateActiveHeader();
     this.updateScrollBottomButton(rt);
+    this.updateCopySelectionButton(rt);
 
     requestAnimationFrame(() => {
       rt.fitAddon.fit();
@@ -1124,6 +1164,85 @@ class ZTermApp {
     }
   }
 
+  updateCopySelectionButton(rt) {
+    const hasSel = Boolean(rt && rt.term.hasSelection());
+    this.el.copySelectionBtn.classList.toggle('hidden', !hasSel);
+  }
+
+  async copyActiveSelection({ clear = false } = {}) {
+    const rt = this.runtimes.get(this.activeSessionId);
+    if (!rt) return false;
+    const sel = rt.term.getSelection();
+    if (!sel) return false;
+    try {
+      await navigator.clipboard.writeText(sel);
+      this.showToast(this.t().toastCopied);
+      if (clear) {
+        rt.term.clearSelection();
+      }
+      return true;
+    } catch {
+      this.showToast(this.t().toastClipboardBlocked);
+      return false;
+    }
+  }
+
+  /**
+   * Allow direct left-mouse drag selection even when tmux/TUI enables mouse reporting,
+   * unless Mouse Mode is toggled on (Shift+drag always selects text in xterm.js).
+   */
+  bindMouseSelection(rt) {
+    const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+    let draggingSelection = false;
+
+    rt.paneEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      draggingSelection = true;
+
+      if (this.settings.mouseMode || rt.term.modes.mouseTrackingMode === 'none') return;
+      const alreadyForced = isMac ? e.altKey : e.shiftKey;
+      if (alreadyForced) return;
+
+      e.preventDefault();
+      e.stopImmediatePropagation();
+
+      const cloned = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        detail: e.detail,
+        screenX: e.screenX,
+        screenY: e.screenY,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        button: e.button,
+        buttons: e.buttons,
+        ctrlKey: e.ctrlKey,
+        shiftKey: !isMac,
+        altKey: isMac,
+        metaKey: e.metaKey,
+      });
+      e.target.dispatchEvent(cloned);
+    }, true);
+
+    rt._onDocMouseUp = () => {
+      if (!draggingSelection) return;
+      draggingSelection = false;
+      if (this.settings.copyOnSelect && rt.id === this.activeSessionId && rt.term.hasSelection()) {
+        this.copyActiveSelection({ clear: false });
+      }
+    };
+    document.addEventListener('mouseup', rt._onDocMouseUp);
+  }
+
+  toggleMouseMode() {
+    this.settings.mouseMode = !this.settings.mouseMode;
+    saveSettings(this.settings);
+    this.applyLayoutSettings();
+    this.showToast(this.settings.mouseMode ? this.t().toastMouseModeOn : this.t().toastMouseModeOff);
+    this.focusActiveTerminal();
+  }
+
   toggleExtraKeys() {
     if (this.settings.extraKeysLayout === 'hidden') {
       this.settings.extraKeysLayout = this._prevExtraKeysLayout || 'default';
@@ -1421,6 +1540,12 @@ class ZTermApp {
 
     // Top bar actions
     this.el.extraKeysToggleBtn.addEventListener('click', () => this.toggleExtraKeys());
+    this.el.mouseModeBtn.addEventListener('click', () => this.toggleMouseMode());
+    this.el.copySelectionBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+    this.el.copySelectionBtn.addEventListener('click', () => {
+      this.copyActiveSelection({ clear: true });
+      this.focusActiveTerminal();
+    });
     this.el.fontDecBtn.addEventListener('click', () => this.adjustFontSize(-1));
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));
     this.el.pasteBtn.addEventListener('click', () => this.pasteToActive());
@@ -1562,6 +1687,7 @@ class ZTermApp {
       updateSetting('extraKeysLayout', e.target.value, { relayout: true, extraKeys: true })
     );
     this.el.settingBell.addEventListener('change', (e) => updateSetting('bell', e.target.value));
+    this.el.settingCopyOnSelect.addEventListener('change', (e) => updateSetting('copyOnSelect', e.target.checked));
     this.el.settingMinimalBar.addEventListener('change', (e) =>
       updateSetting('minimalBar', e.target.checked, { relayout: true })
     );

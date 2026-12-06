@@ -14,6 +14,8 @@ export const TRANSLATIONS = {
     shellFallback: 'shell',
     scrollBottom: '↓ 回到底部',
     scrollBottomTitle: '捲動到底部 (Shift+End)',
+    copySelection: '複製選取文字',
+    copySelectionTitle: '複製選取文字 (Ctrl+Shift+C)',
     searchPlaceholder: '在終端機中搜尋...',
     searchCaseTitle: '區分大小寫',
     searchRegexTitle: '正規表達式',
@@ -29,6 +31,7 @@ export const TRANSLATIONS = {
     dropHint: '放開以上傳照片／檔案並貼上路徑',
     fontDecTitle: '縮小字體',
     fontIncTitle: '放大字體',
+    mouseModeTitle: '切換終端滑鼠模式（關閉時滑鼠左鍵拖曳可直接選取複製；按住 Shift 亦可隨時強制選取）',
     extraKeysToggleTitle: '顯示／隱藏輔助鍵盤',
     settingsTitle: 'z-term 設定',
     settingLanguage: '介面語言',
@@ -48,6 +51,7 @@ export const TRANSLATIONS = {
     settingBell: '終端響鈴',
     bellVisual: '畫面閃爍',
     bellOff: '關閉',
+    settingCopyOnSelect: '滑鼠選取文字後自動複製',
     settingMinimalBar: '純淨 Termux 模式（隱藏頂部列）',
     settingsHint:
       '快捷鍵：<code>Ctrl+Alt+N</code> 新增終端 · <code>Ctrl+Alt+←/→</code> 切換終端 · <code>Ctrl+Shift+F</code> 搜尋 · 從螢幕左緣向右滑可開啟側欄。',
@@ -76,6 +80,8 @@ export const TRANSLATIONS = {
     toastUploading: (name) => `正在上傳 ${name}...`,
     toastUploaded: (count) => `已上傳 ${count} 個檔案並貼上路徑`,
     toastUploadFailed: (msg) => `上傳失敗：${msg}`,
+    toastMouseModeOn: '已開啟終端滑鼠模式（按住 Shift 拖曳仍可選字）',
+    toastMouseModeOff: '已切換為滑鼠選字模式（左鍵拖曳即可選取複製）',
   },
   en: {
     appTitle: 'z-term',
@@ -92,6 +98,8 @@ export const TRANSLATIONS = {
     shellFallback: 'sh',
     scrollBottom: '↓ Bottom',
     scrollBottomTitle: 'Scroll to bottom (Shift+End)',
+    copySelection: 'Copy',
+    copySelectionTitle: 'Copy selection (Ctrl+Shift+C)',
     searchPlaceholder: 'Find in terminal...',
     searchCaseTitle: 'Match Case',
     searchRegexTitle: 'Regular Expression',
@@ -107,6 +115,7 @@ export const TRANSLATIONS = {
     dropHint: 'Drop photo / file to upload & insert path',
     fontDecTitle: 'Decrease font size',
     fontIncTitle: 'Increase font size',
+    mouseModeTitle: 'Toggle terminal mouse mode (when off, left-drag selects text; Shift+drag always selects)',
     extraKeysToggleTitle: 'Toggle Extra Keys',
     settingsTitle: 'z-term Settings',
     settingLanguage: 'Language',
@@ -126,6 +135,7 @@ export const TRANSLATIONS = {
     settingBell: 'Terminal Bell',
     bellVisual: 'Visual Flash',
     bellOff: 'Off',
+    settingCopyOnSelect: 'Auto-Copy on Select',
     settingMinimalBar: 'Pure Termux Mode (Hide Top Bar)',
     settingsHint:
       'Shortcuts: <code>Ctrl+Alt+N</code> New Session · <code>Ctrl+Alt+←/→</code> Switch Session · <code>Ctrl+Shift+F</code> Search · Swipe from left edge to open drawer.',
@@ -154,6 +164,8 @@ export const TRANSLATIONS = {
     toastUploading: (name) => `Uploading ${name}...`,
     toastUploaded: (count) => `Uploaded ${count} file(s) & inserted path`,
     toastUploadFailed: (msg) => `Upload failed: ${msg}`,
+    toastMouseModeOn: 'Terminal mouse mode ON (Shift+drag still selects text)',
+    toastMouseModeOff: 'Text selection mode ON (left-drag selects text)',
   },
 };
 
