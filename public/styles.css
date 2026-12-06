@@ -288,64 +288,6 @@ body {
   opacity: 1;
 }
 
-/* Fixed Bottom Prompt / Input Bar */
-.prompt-bar {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  padding: 5px 6px;
-  background: var(--surface);
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.prompt-bar textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 34px;
-  max-height: 108px;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 14px;
-  line-height: 1.35;
-  resize: none;
-  outline: none;
-  overflow-y: auto;
-}
-
-.prompt-bar textarea:focus {
-  border-color: var(--accent);
-}
-
-.prompt-bar textarea::placeholder {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.prompt-send-btn {
-  flex-shrink: 0;
-  width: 40px;
-  height: 34px;
-  border: none;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #000000;
-  font-size: 16px;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.prompt-send-btn:active {
-  filter: brightness(0.9);
-}
-
 /* Termux Extra Keys Bar */
 .extra-keys {
   display: flex;
@@ -635,7 +577,7 @@ body {
 .toast {
   position: absolute;
   left: 50%;
-  bottom: 136px;
+  bottom: 92px;
   transform: translateX(-50%) translateY(8px);
   z-index: 35;
   padding: 6px 14px;

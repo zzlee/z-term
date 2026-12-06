@@ -72,12 +72,6 @@
           </button>
           <button id="font-dec-btn" class="text-btn" title="Decrease font size" aria-label="Decrease font size">A-</button>
           <button id="font-inc-btn" class="text-btn" title="Increase font size" aria-label="Increase font size">A+</button>
-          <button id="prompt-toggle-btn" class="icon-btn" title="Toggle Fixed Input Box" aria-label="Toggle Fixed Input Box">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 20h9"></path>
-              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-            </svg>
-          </button>
           <button id="extra-keys-toggle-btn" class="icon-btn" title="Toggle Extra Keys" aria-label="Toggle Extra Keys">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="6" width="20" height="12" rx="2"></rect>
@@ -114,12 +108,6 @@
       <div id="terminal-container" class="terminal-container">
         <div id="bell-flash" class="bell-flash"></div>
         <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" title="捲動到底部 (Shift+End)" aria-label="捲動到底部">↓ 回到底部</button>
-      </div>
-
-      <!-- Fixed Bottom Input Box (stays pinned while scrolling terminal output) -->
-      <div id="prompt-bar" class="prompt-bar">
-        <textarea id="prompt-input" rows="1" placeholder="輸入指令或 Prompt...（Enter 送出，Shift+Enter 換行）" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
-        <button id="prompt-send-btn" class="prompt-send-btn" type="button" title="送出 (Enter)" aria-label="送出">⏎</button>
       </div>
 
       <!-- Termux Extra Keys Bar -->
@@ -189,10 +177,6 @@
             <option value="visual">畫面閃爍</option>
             <option value="off">關閉</option>
           </select>
-        </div>
-        <div class="setting-row">
-          <label id="label-setting-prompt-bar" for="setting-prompt-bar">固定底部輸入框</label>
-          <input id="setting-prompt-bar" type="checkbox" />
         </div>
         <div class="setting-row">
           <label id="label-setting-minimal-bar" for="setting-minimal-bar">純淨 Termux 模式（隱藏頂部列）</label>
