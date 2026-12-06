@@ -67,10 +67,10 @@ function isAuthorized(req, expectedToken) {
 /**
  * Create the Express + WebSocket server instance for z-term.
  */
-export function createAppServer({ defaultCwd, token } = {}) {
+export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatus } = {}) {
   const app = express();
   const server = http.createServer(app);
-  const manager = new SessionManager({ defaultCwd });
+  const manager = new SessionManager({ defaultCwd, tmux, tmuxPrefix, tmuxStatus });
   const eventClients = new Set();
 
   app.use(express.json({ limit: '64kb' }));
@@ -149,22 +149,25 @@ export function createAppServer({ defaultCwd, token } = {}) {
       ok: true,
       sessions: manager.listSessions().length,
       authRequired: Boolean(token),
+      tmuxEnabled: manager.tmuxEnabled,
     });
   });
 
   app.get('/api/sessions', (_req, res) => {
+    manager.refreshTmuxStates();
     res.json({
       sessions: manager.listSessions(),
       defaultShell: resolveDefaultShell(),
       failsafeShell: resolveFailsafeShell(),
       defaultCwd: manager.defaultCwd,
+      tmuxEnabled: manager.tmuxEnabled,
     });
   });
 
   app.post('/api/sessions', (req, res) => {
-    const { name, cols, rows, cwd, failsafe } = req.body || {};
+    const { name, cols, rows, cwd, failsafe, tmux } = req.body || {};
     try {
-      const session = manager.createSession({ name, cols, rows, cwd, failsafe });
+      const session = manager.createSession({ name, cols, rows, cwd, failsafe, tmux });
       res.status(201).json({ session });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Failed to spawn PTY session' });
@@ -207,6 +210,7 @@ export function createAppServer({ defaultCwd, token } = {}) {
   let titleSnapshot = '';
   const processPollInterval = setInterval(() => {
     if (eventClients.size === 0 || manager.sessions.size === 0) return;
+    manager.refreshTmuxStates();
     const list = manager.listSessions();
     const signature = list.map((s) => `${s.id}:${s.processTitle}:${s.alive}`).join('|');
     if (signature !== titleSnapshot) {
@@ -304,9 +308,13 @@ export function createAppServer({ defaultCwd, token } = {}) {
     socket.destroy();
   });
 
-  const closeAll = () => {
+  const closeAll = ({ preserveTmux = true } = {}) => {
     clearInterval(processPollInterval);
-    manager.killAll();
+    if (preserveTmux) {
+      manager.detachAll();
+    } else {
+      manager.killAll();
+    }
     for (const ws of eventClients) {
       try {
         ws.close();

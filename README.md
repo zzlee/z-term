@@ -4,7 +4,7 @@ A Termux-inspired WebUI terminal emulator backed by real interactive PTY session
 
 ## Features
 
-- **Real PTY Terminal Sessions**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, `tmux`, and interactive shells.
+- **Real PTY & `tmux` Persistent Sessions**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, `tmux`, and interactive shells. When `tmux` is installed, standard sessions automatically run inside persistent `zterm-*` `tmux` sessions so restarting `z-term` detaches and re-attaches without killing running commands (disable with `ZTERM_TMUX=0`).
 - **Termux Left Navigation Drawer**: Slide-out drawer (or swipe from left edge on touch devices) to view, switch, rename, close, or spawn new `Session` and `Failsafe` (`/bin/sh`) terminals.
 - **Termux Extra Keys Bar**: Iconic 2-row virtual key bar (`ESC`, `/`, `-`, `HOME`, `↑`, `END`, `PGUP`, `TAB`, `CTRL`, `ALT`, `←`, `↓`, `→`, `PGDN`) with sticky single-tap (`armed`) and double-tap / long-press (`locked`) `CTRL` and `ALT` modifiers, plus `Coding / Vim` and `Compact` layouts.
 - **Themes & Customization**: Termux Default (OLED black), Dracula, Tokyo Night, Gruvbox Dark, Nord, and Solarized Dark, plus font size, font family, cursor style/blink, visual bell, and Pure Termux Mode (hides the top bar).

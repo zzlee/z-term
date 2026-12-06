@@ -358,6 +358,12 @@ class ZTermApp {
     ws.addEventListener('open', () => {
       this.el.connectionStatus.textContent = this.t().connected;
       this.el.connectionStatus.classList.remove('offline');
+      for (const rt of this.runtimes.values()) {
+        if (!rt.disposed && (!rt.ws || (rt.ws.readyState !== WebSocket.OPEN && rt.ws.readyState !== WebSocket.CONNECTING))) {
+          clearTimeout(rt.reconnectTimer);
+          this.connectTerminalSocket(rt);
+        }
+      }
     });
 
     ws.addEventListener('message', (ev) => {
@@ -702,11 +708,12 @@ class ZTermApp {
     ws.addEventListener('close', (ev) => {
       if (rt.disposed || ev.code === 4004 || ev.code === 1000) return;
       clearTimeout(rt.reconnectTimer);
+      const delay = ev.code === 1012 ? 400 : 1200;
       rt.reconnectTimer = setTimeout(() => {
         if (!rt.disposed && this.sessions.some((s) => s.id === rt.id)) {
           this.connectTerminalSocket(rt);
         }
-      }, 1500);
+      }, delay);
     });
   }
 
@@ -786,9 +793,12 @@ class ZTermApp {
 
       const metaEl = document.createElement('div');
       metaEl.className = 'session-item-meta';
-      metaEl.textContent = session.alive
-        ? `${session.processTitle || this.t().shellFallback} · ${session.cols}x${session.rows}`
-        : `${this.t().exited} (${session.exitCode ?? 0})`;
+      if (session.alive) {
+        const prefix = session.tmux ? 'tmux · ' : '';
+        metaEl.textContent = `${prefix}${session.processTitle || this.t().shellFallback} · ${session.cols}x${session.rows}`;
+      } else {
+        metaEl.textContent = `${this.t().exited} (${session.exitCode ?? 0})`;
+      }
 
       info.appendChild(nameEl);
       info.appendChild(metaEl);

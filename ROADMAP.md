@@ -26,10 +26,8 @@
   - 偵測 Terminal Bell（`BEL`）與「高輸出後進入靜默（Idle）」事件。
   - 在側邊欄 Session 清單顯示未讀提醒紅點或狀態指示燈。
 
-### 4. Session 持久化（`tmux` 整合）
-- **背景**：目前 PTY 生命週期綁定於 `z-term` Node 行程，重啟服務會中斷執行中的 AI 代理。
-- **規劃**：
-  - 增加可選 `tmux` 後端模式（`tmux new-session -A -s ...`），使 `z-term` 重啟或更新後仍可無縫接回原本工作階段。
+### 4. Session 持久化（`tmux` 整合）（已完成）
+- 已預設整合 `tmux` 後端（`zterm-*` 命名工作階段）：`z-term` 重啟時僅 detach 而不關閉工作階段，並於重啟後自動接回原 ID、自訂名稱與背景行程；`FAILSAFE` 維持直接 `/bin/sh` 不經 `tmux`；`systemd` 服務設定 `KillMode=process`。
 
 ---
 

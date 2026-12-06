@@ -4,7 +4,7 @@ import WebSocket from 'ws';
 import { createAppServer } from '../server.js';
 
 async function startTestServer(options = {}) {
-  const ctx = createAppServer(options);
+  const ctx = createAppServer({ tmux: false, ...options });
   await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
   const { port } = ctx.server.address();
   return {
@@ -213,4 +213,91 @@ test('Static frontend and vendor xterm assets are served', async (t) => {
     const res = await fetch(`${srv.baseUrl}${path}`);
     assert.equal(res.status, 200, `Expected 200 for ${path}`);
   }
+});
+
+test('tmux-backed sessions survive server restart with same ID, name, and shell state', async (t) => {
+  const prefix = `zterm-test-${Date.now()}-`;
+  const srv1 = await startTestServer({ tmux: true, tmuxPrefix: prefix });
+  t.after(async () => {
+    await srv1.closeAll({ preserveTmux: false });
+  });
+
+  const createRes = await fetch(`${srv1.baseUrl}/api/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Persistent Dev', cols: 80, rows: 24 }),
+  });
+  assert.equal(createRes.status, 201);
+  const { session } = await createRes.json();
+  assert.equal(session.tmux, true);
+  assert.ok(session.id.startsWith(prefix));
+
+  const ws1 = new WebSocket(`${srv1.wsBaseUrl}/ws/term/${session.id}`);
+  await waitForMessage(ws1, (m) => m.type === 'init');
+
+  let out1 = '';
+  const ready1 = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout 1: ${out1}`)), 4000);
+    ws1.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'output') {
+        out1 += m.data;
+        if (out1.includes('TMUX_READY')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      }
+    });
+  });
+  ws1.send(JSON.stringify({ type: 'input', data: 'export ZTERM_PERSIST=alive123; echo "TMUX_"READY\r' }));
+  await ready1;
+  ws1.close();
+
+  // Rename before restart
+  await fetch(`${srv1.baseUrl}/api/sessions/${session.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Renamed Persistent' }),
+  });
+
+  // Simulate server restart (preserveTmux: true)
+  await srv1.closeAll({ preserveTmux: true });
+
+  const srv2 = await startTestServer({ tmux: true, tmuxPrefix: prefix });
+  t.after(async () => {
+    await srv2.closeAll({ preserveTmux: false });
+  });
+
+  const listRes = await fetch(`${srv2.baseUrl}/api/sessions`);
+  const listData = await listRes.json();
+  const restored = listData.sessions.find((s) => s.id === session.id);
+  assert.ok(restored, 'Expected tmux session to be restored on new server');
+  assert.equal(restored.name, 'Renamed Persistent');
+  assert.equal(restored.tmux, true);
+  assert.equal(restored.alive, true);
+
+  const ws2 = new WebSocket(`${srv2.wsBaseUrl}/ws/term/${session.id}`);
+  await waitForMessage(ws2, (m) => m.type === 'init');
+
+  let out2 = '';
+  const ready2 = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout 2: ${out2}`)), 4000);
+    ws2.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'output') {
+        out2 += m.data;
+        if (out2.includes('CHECK=alive123')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      }
+    });
+  });
+  ws2.send(JSON.stringify({ type: 'input', data: 'echo "CHECK="$ZTERM_PERSIST\r' }));
+  await ready2;
+  ws2.close();
+
+  // Explicitly delete session
+  const delRes = await fetch(`${srv2.baseUrl}/api/sessions/${session.id}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
 });
