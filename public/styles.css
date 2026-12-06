@@ -288,6 +288,23 @@ body {
   opacity: 1;
 }
 
+.drop-overlay {
+  position: absolute;
+  inset: 10px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.78);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
 /* Termux Extra Keys Bar */
 .extra-keys {
   display: flex;

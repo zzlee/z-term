@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
@@ -64,14 +65,59 @@ function isAuthorized(req, expectedToken) {
   return false;
 }
 
+const MIME_EXT_MAP = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+  'image/heic': '.heic',
+  'audio/mpeg': '.mp3',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'audio/wav': '.wav',
+  'audio/webm': '.weba',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+};
+
+/**
+ * Sanitize an uploaded filename and ensure a sensible extension.
+ */
+function buildUploadFilename(rawName, mimeType) {
+  let decoded = 'file';
+  if (typeof rawName === 'string' && rawName.trim()) {
+    try {
+      decoded = decodeURIComponent(rawName);
+    } catch {
+      decoded = rawName;
+    }
+  }
+  const base = path.basename(decoded).replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+  const cleanBase = base.slice(0, 80) || 'upload';
+  const ext = path.extname(cleanBase);
+  const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  const fallbackExt = MIME_EXT_MAP[cleanMime] || '';
+  const finalName = ext || !fallbackExt ? cleanBase : `${cleanBase}${fallbackExt}`;
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const rand = crypto.randomBytes(3).toString('hex');
+  return `${stamp}-${rand}-${finalName}`;
+}
+
 /**
  * Create the Express + WebSocket server instance for z-term.
  */
-export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatus } = {}) {
+export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatus, uploadDir } = {}) {
   const app = express();
   const server = http.createServer(app);
   const manager = new SessionManager({ defaultCwd, tmux, tmuxPrefix, tmuxStatus });
   const eventClients = new Set();
+  const resolvedUploadDir = uploadDir || process.env.ZTERM_UPLOAD_DIR || path.join(os.tmpdir(), 'zterm-uploads');
+  const maxUploadMb = Math.max(1, Number.parseInt(process.env.ZTERM_MAX_UPLOAD_MB || '25', 10) || 25);
+  const maxUploadBytes = maxUploadMb * 1024 * 1024;
 
   app.use(express.json({ limit: '64kb' }));
 
@@ -189,6 +235,35 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
       return res.status(404).json({ error: 'Session not found' });
     }
     return res.json({ ok: true });
+  });
+
+  app.post('/api/upload', express.raw({ type: '*/*', limit: maxUploadBytes }), (req, res) => {
+    const body = req.body;
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      return res.status(400).json({ error: 'Empty file payload' });
+    }
+    try {
+      mkdirSync(resolvedUploadDir, { recursive: true });
+      const filename = buildUploadFilename(req.headers['x-filename'], req.headers['content-type']);
+      const destPath = path.join(resolvedUploadDir, filename);
+      writeFileSync(destPath, body);
+      return res.status(201).json({
+        ok: true,
+        path: destPath,
+        filename,
+        size: body.length,
+        mime: String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim(),
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Failed to store uploaded file' });
+    }
+  });
+
+  app.use((err, _req, res, next) => {
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json({ error: `File exceeds ${maxUploadMb} MB limit` });
+    }
+    return next(err);
   });
 
   const termWss = new WebSocketServer({ noServer: true });

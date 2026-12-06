@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import WebSocket from 'ws';
 import { createAppServer } from '../server.js';
 
@@ -300,4 +303,40 @@ test('tmux-backed sessions survive server restart with same ID, name, and shell 
   // Explicitly delete session
   const delRes = await fetch(`${srv2.baseUrl}/api/sessions/${session.id}`, { method: 'DELETE' });
   assert.equal(delRes.status, 200);
+});
+
+test('POST /api/upload stores binary images/media safely inside uploadDir', async (t) => {
+  const uploadDir = mkdtempSync(path.join(os.tmpdir(), 'zterm-upload-test-'));
+  const srv = await startTestServer({ uploadDir });
+  t.after(async () => {
+    await srv.closeAll();
+    rmSync(uploadDir, { recursive: true, force: true });
+  });
+
+  const sampleBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+  const res = await fetch(`${srv.baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'image/png',
+      'X-Filename': encodeURIComponent('../../evil shot 1.png'),
+    },
+    body: sampleBytes,
+  });
+  assert.equal(res.status, 201);
+  const data = await res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.size, sampleBytes.length);
+  assert.equal(data.mime, 'image/png');
+  assert.ok(data.path.startsWith(uploadDir + path.sep));
+  assert.ok(!data.path.includes('..'));
+  assert.ok(data.filename.endsWith('.png'));
+  assert.deepEqual(readFileSync(data.path), sampleBytes);
+
+  // Empty upload rejected
+  const emptyRes = await fetch(`${srv.baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/png' },
+    body: Buffer.alloc(0),
+  });
+  assert.equal(emptyRes.status, 400);
 });

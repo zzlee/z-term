@@ -97,6 +97,7 @@ class ZTermApp {
       extraKeys: document.getElementById('extra-keys'),
       terminalContainer: document.getElementById('terminal-container'),
       bellFlash: document.getElementById('bell-flash'),
+      dropOverlay: document.getElementById('drop-overlay'),
       scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
       toast: document.getElementById('toast'),
       searchToggleBtn: document.getElementById('search-toggle-btn'),
@@ -108,6 +109,8 @@ class ZTermApp {
       searchNextBtn: document.getElementById('search-next-btn'),
       searchCloseBtn: document.getElementById('search-close-btn'),
       pasteBtn: document.getElementById('paste-btn'),
+      uploadBtn: document.getElementById('upload-btn'),
+      uploadFileInput: document.getElementById('upload-file-input'),
       fontDecBtn: document.getElementById('font-dec-btn'),
       fontIncBtn: document.getElementById('font-inc-btn'),
       settingsBtn: document.getElementById('settings-btn'),
@@ -175,6 +178,8 @@ class ZTermApp {
 
     this.el.searchToggleBtn.title = tr.searchToggleTitle;
     this.el.pasteBtn.title = tr.pasteTitle;
+    this.el.uploadBtn.title = tr.uploadTitle;
+    this.el.dropOverlay.textContent = tr.dropHint;
     this.el.fontDecBtn.title = tr.fontDecTitle;
     this.el.fontIncBtn.title = tr.fontIncTitle;
     this.el.extraKeysToggleBtn.title = tr.extraKeysToggleTitle;
@@ -1031,9 +1036,83 @@ class ZTermApp {
     this.showToast(this.t().toastFontSize(next));
   }
 
+  async uploadFileBlob(blob, filename) {
+    const headers = {
+      'Content-Type': blob.type || 'application/octet-stream',
+      'X-Filename': encodeURIComponent(filename || 'upload'),
+    };
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      headers,
+      body: blob,
+    });
+    if (res.status === 401) {
+      this.showAuthModal();
+      throw new Error('Unauthorized');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  async uploadAndInsertFiles(files) {
+    const rt = this.runtimes.get(this.activeSessionId);
+    if (!rt || !files || files.length === 0) return;
+    const list = Array.from(files);
+    const uploadedPaths = [];
+
+    for (const file of list) {
+      const label = file.name || (file.type?.startsWith('image/') ? 'screenshot.png' : 'file');
+      this.showToast(this.t().toastUploading(label));
+      try {
+        const result = await this.uploadFileBlob(file, label);
+        if (result?.path) {
+          uploadedPaths.push(result.path);
+        }
+      } catch (err) {
+        if (err.message !== 'Unauthorized') {
+          this.showToast(this.t().toastUploadFailed(err.message));
+        }
+      }
+    }
+
+    if (uploadedPaths.length > 0) {
+      this.sendInput(rt, `${uploadedPaths.join(' ')} `);
+      rt.term.focus();
+      this.showToast(this.t().toastUploaded(uploadedPaths.length));
+    }
+  }
+
   async pasteToActive() {
     const rt = this.runtimes.get(this.activeSessionId);
     if (!rt) return;
+
+    if (navigator.clipboard?.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        const imageFiles = [];
+        for (const item of items) {
+          const imgType = item.types.find((type) => type.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+            imageFiles.push(new File([blob], `clipboard.${ext}`, { type: imgType }));
+          }
+        }
+        if (imageFiles.length > 0) {
+          await this.uploadAndInsertFiles(imageFiles);
+          return;
+        }
+      } catch {
+        // Fall through to readText()
+      }
+    }
+
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
@@ -1345,6 +1424,72 @@ class ZTermApp {
     this.el.fontDecBtn.addEventListener('click', () => this.adjustFontSize(-1));
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));
     this.el.pasteBtn.addEventListener('click', () => this.pasteToActive());
+    this.el.uploadBtn.addEventListener('click', () => this.el.uploadFileInput.click());
+    this.el.uploadFileInput.addEventListener('change', async (e) => {
+      const files = e.target.files;
+      if (files && files.length > 0) {
+        await this.uploadAndInsertFiles(files);
+      }
+      e.target.value = '';
+    });
+
+    // Clipboard image / file paste (Ctrl+V with screenshot)
+    document.addEventListener('paste', (e) => {
+      const target = e.target;
+      const isOtherInput =
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+        !target.classList.contains('xterm-helper-textarea');
+      if (isOtherInput) return;
+
+      const items = e.clipboardData?.items ? Array.from(e.clipboardData.items) : [];
+      const files = [];
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length === 0 && e.clipboardData?.files?.length) {
+        files.push(...Array.from(e.clipboardData.files));
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.uploadAndInsertFiles(files);
+      }
+    }, true);
+
+    // Drag & drop photo / media upload onto terminal
+    let dragDepth = 0;
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    this.el.terminalContainer.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      this.el.dropOverlay.classList.remove('hidden');
+    });
+    this.el.terminalContainer.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    this.el.terminalContainer.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        this.el.dropOverlay.classList.add('hidden');
+      }
+    });
+    this.el.terminalContainer.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      this.el.dropOverlay.classList.add('hidden');
+      if (e.dataTransfer?.files?.length) {
+        await this.uploadAndInsertFiles(e.dataTransfer.files);
+      }
+    });
     this.el.settingsBtn.addEventListener('click', () => this.openSettings());
     this.el.scrollBottomBtn.addEventListener('click', () => {
       const rt = this.runtimes.get(this.activeSessionId);
