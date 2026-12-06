@@ -542,7 +542,8 @@ body {
 
 .drawer-action-btn,
 .drawer-primary-btn,
-.drawer-secondary-btn {
+.drawer-secondary-btn,
+.drawer-install-btn {
   height: 36px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -550,6 +551,17 @@ body {
   font-weight: 700;
   letter-spacing: 0.05em;
   cursor: pointer;
+}
+
+.drawer-install-btn {
+  width: 100%;
+  background: rgba(76, 175, 80, 0.16);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.drawer-install-btn:hover {
+  filter: brightness(1.15);
 }
 
 .drawer-action-btn,

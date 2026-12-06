@@ -67,6 +67,7 @@ class ZTermApp {
     this.eventsReconnectTimer = null;
     this.toastTimer = null;
     this.renameTargetId = null;
+    this.deferredInstallPrompt = null;
 
     // Modifier states: 'off' | 'armed' | 'locked'
     this.modifiers = { shift: 'off', ctrl: 'off', alt: 'off' };
@@ -88,6 +89,7 @@ class ZTermApp {
       activeProcessBadge: document.getElementById('active-process-badge'),
       newSessionBtn: document.getElementById('new-session-btn'),
       newFailsafeBtn: document.getElementById('new-failsafe-btn'),
+      installAppBtn: document.getElementById('install-app-btn'),
       drawerSectionLabel: document.getElementById('drawer-section-label'),
       drawerKeyboardBtn: document.getElementById('drawer-keyboard-btn'),
       drawerSettingsBtn: document.getElementById('drawer-settings-btn'),
@@ -147,6 +149,7 @@ class ZTermApp {
     this.applyLayoutSettings();
     this.renderExtraKeys();
     this.bindEvents();
+    this.registerPwa();
 
     const authorized = await this.bootstrapSessions();
     if (authorized) {
@@ -166,6 +169,9 @@ class ZTermApp {
     this.el.drawerSettingsBtn.textContent = tr.settingsBtn;
     this.el.newSessionBtn.textContent = tr.newSessionBtn;
     this.el.newFailsafeBtn.textContent = tr.failsafeBtn;
+    if (this.el.installAppBtn) {
+      this.el.installAppBtn.textContent = tr.installAppBtn;
+    }
 
     this.el.searchToggleBtn.title = tr.searchToggleTitle;
     this.el.pasteBtn.title = tr.pasteTitle;
@@ -1276,6 +1282,33 @@ class ZTermApp {
     this.toastTimer = setTimeout(() => {
       this.el.toast.classList.remove('visible');
     }, 1800);
+  }
+
+  registerPwa() {
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        // Ignore registration errors on unsupported environments
+      });
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      this.deferredInstallPrompt = e;
+      this.el.installAppBtn?.classList.remove('hidden');
+    });
+
+    window.addEventListener('appinstalled', () => {
+      this.deferredInstallPrompt = null;
+      this.el.installAppBtn?.classList.add('hidden');
+    });
+
+    this.el.installAppBtn?.addEventListener('click', async () => {
+      if (!this.deferredInstallPrompt) return;
+      this.deferredInstallPrompt.prompt();
+      await this.deferredInstallPrompt.userChoice;
+      this.deferredInstallPrompt = null;
+      this.el.installAppBtn.classList.add('hidden');
+    });
   }
 
   bindEvents() {

@@ -4,7 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#000000" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="z-term" />
   <title>z-term</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-180.png" />
   <link rel="stylesheet" href="/vendor/xterm/xterm.css" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -28,6 +36,7 @@
       <ul id="session-list" class="session-list" role="listbox" aria-label="工作階段"></ul>
 
       <div class="drawer-footer">
+        <button id="install-app-btn" class="drawer-install-btn hidden" title="安裝為獨立應用程式">安裝為應用程式 (PWA)</button>
         <div class="drawer-footer-row">
           <button id="drawer-keyboard-btn" class="drawer-action-btn" title="顯示／隱藏輔助鍵盤">輔助鍵盤</button>
           <button id="drawer-settings-btn" class="drawer-action-btn" title="開啟設定">設定</button>

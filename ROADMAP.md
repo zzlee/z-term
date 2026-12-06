@@ -51,11 +51,11 @@
 
 ## P2：連線能力、PWA 與個人化
 
-### 9. Tailnet 內部 HTTPS 支援
-- 讓手機與其他 Tailscale 裝置在 Secure Context 下正常使用 `navigator.clipboard.readText()`、Web Notifications 與 PWA 安裝能力（僅限 Tailnet 內部，不對公網開放）。
+### 9. Tailnet 內部 HTTPS 支援（已完成）
+- 已透過 `tailscale serve --https=7681` 提供 `https://zzlee-ttu.taila06758.ts.net:7681/`（僅限 Tailnet 內部、不對公網開放），讓 `navigator.clipboard`、Service Worker 與 PWA 安裝在手機與桌機上完整運作。
 
-### 10. PWA（Progressive Web App）
-- 加入 `manifest.json`、圖示與 Service Worker，支援 Android / 桌面「加到主畫面」，以全螢幕獨立視窗開啟。
+### 10. PWA（Progressive Web App）（已完成）
+- 已加入 `manifest.webmanifest`、180/192/512/maskable PNG 與 SVG 圖示、Service Worker（`sw.js`）與側邊欄「安裝為應用程式 (PWA)」按鈕。
 
 ### 11. 自訂 Extra Keys 與多客戶端視窗大小仲裁
 - 在設定介面開放自訂 Extra Keys JSON（如 `^C`、`^B`、`/` 等常用組合）。
