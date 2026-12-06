@@ -71,7 +71,9 @@ class ZTermApp {
     this.renameTargetId = null;
     this.deferredInstallPrompt = null;
 
-    // Modifier states: 'off' | 'armed' | 'locked'
+    // Selection & modifier states: 'off' | 'armed' | 'locked'
+    this.selectionMode = false;
+    this.showTouchSelectionUI = false;
     this.modifiers = { shift: 'off', ctrl: 'off', alt: 'off' };
     this.lastModTap = { shift: 0, ctrl: 0, alt: 0 };
     this.searchOpts = { caseSensitive: false, regex: false };
@@ -100,10 +102,17 @@ class ZTermApp {
       bellFlash: document.getElementById('bell-flash'),
       dropOverlay: document.getElementById('drop-overlay'),
       scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
-      textSelectOverlay: document.getElementById('text-select-overlay'),
-      textSelectTitle: document.getElementById('text-select-title'),
-      textSelectCloseBtn: document.getElementById('text-select-close-btn'),
-      textSelectContent: document.getElementById('text-select-content'),
+      selectModeBanner: document.getElementById('select-mode-banner'),
+      selectModeBannerText: document.getElementById('select-mode-banner-text'),
+      selectModeExitBtn: document.getElementById('select-mode-exit-btn'),
+      selectionHandles: document.getElementById('selection-handles'),
+      selHandleStart: document.getElementById('sel-handle-start'),
+      selHandleEnd: document.getElementById('sel-handle-end'),
+      selectionToolbar: document.getElementById('selection-toolbar'),
+      selCopyBtn: document.getElementById('sel-copy-btn'),
+      selLineBtn: document.getElementById('sel-line-btn'),
+      selAllBtn: document.getElementById('sel-all-btn'),
+      selClearBtn: document.getElementById('sel-clear-btn'),
       toast: document.getElementById('toast'),
       searchToggleBtn: document.getElementById('search-toggle-btn'),
       searchBar: document.getElementById('search-bar'),
@@ -204,7 +213,12 @@ class ZTermApp {
 
     this.el.scrollBottomBtn.textContent = tr.scrollBottom;
     this.el.scrollBottomBtn.title = tr.scrollBottomTitle;
-    this.el.textSelectTitle.textContent = tr.textSelectOverlayHint;
+    this.el.textSelectBtn.title = tr.textSelectTitle;
+    this.el.selectModeBannerText.textContent = tr.selectModeBanner;
+    this.el.selectModeExitBtn.textContent = tr.selectModeDone;
+    this.el.selLineBtn.textContent = tr.selLineBtn;
+    this.el.selAllBtn.textContent = tr.selAllBtn;
+    this.updateSelectionUI();
 
     this.el.settingsTitle.textContent = tr.settingsTitle;
     const setText = (id, text) => {
@@ -537,7 +551,7 @@ class ZTermApp {
       cursorStyle: this.settings.cursorStyle,
       cursorBlink: this.settings.cursorBlink,
       allowProposedApi: true,
-      scrollback: 10000,
+      scrollback: 20000,
       scrollOnUserInput: true,
       scrollSensitivity: 1.5,
       fastScrollSensitivity: 5,
@@ -654,6 +668,7 @@ class ZTermApp {
     term.onScroll(() => {
       if (rt.id === this.activeSessionId) {
         this.updateScrollBottomButton(rt);
+        this.updateSelectionUI(rt);
       }
     });
 
@@ -684,7 +699,13 @@ class ZTermApp {
       return true;
     });
 
-    term.onSelectionChange(() => {});
+    term.onSelectionChange(() => {
+      if (rt.id !== this.activeSessionId) return;
+      if (!term.hasSelection() && !this.draggingSelection) {
+        this.showTouchSelectionUI = false;
+      }
+      this.updateSelectionUI(rt);
+    });
 
     this.runtimes.set(sessionId, rt);
     this.connectTerminalSocket(rt);
@@ -805,6 +826,7 @@ class ZTermApp {
     this.renderSessionList();
     this.updateActiveHeader();
     this.updateScrollBottomButton(rt);
+    this.updateSelectionUI(rt);
 
     requestAnimationFrame(() => {
       rt.fitAddon.fit();
@@ -1072,6 +1094,7 @@ class ZTermApp {
     if (!rt) return;
     requestAnimationFrame(() => {
       rt.fitAddon.fit();
+      this.updateSelectionUI(rt);
       if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
         rt.ws.send(JSON.stringify({
           type: 'resize',
@@ -1221,7 +1244,7 @@ class ZTermApp {
       if (e.button !== 0) return;
       draggingSelection = true;
 
-      if (this.settings.mouseMode || rt.term.modes.mouseTrackingMode === 'none') return;
+      if ((this.settings.mouseMode && !this.selectionMode) || rt.term.modes.mouseTrackingMode === 'none') return;
       const alreadyForced = isMac ? e.altKey : e.shiftKey;
       if (alreadyForced) return;
 
@@ -1257,63 +1280,385 @@ class ZTermApp {
     document.addEventListener('mouseup', rt._onDocMouseUp);
   }
 
-  extractTerminalBufferText(rt) {
-    const buf = rt.term.buffer.active;
-    const lines = [];
-    for (let i = 0; i < buf.length; i++) {
-      const line = buf.getLine(i);
-      if (!line) continue;
-      const text = line.translateToString(true);
-      if (line.isWrapped && lines.length > 0) {
-        lines[lines.length - 1] += text;
-      } else {
-        lines.push(text);
-      }
-    }
-    while (lines.length > 0 && lines[lines.length - 1] === '') {
-      lines.pop();
-    }
-    return lines.join('\n');
+  getTerminalMetrics(rt) {
+    const screenEl = rt?.term?.element?.querySelector('.xterm-screen');
+    if (!screenEl || !rt.term.cols || !rt.term.rows) return null;
+    const screenRect = screenEl.getBoundingClientRect();
+    const containerRect = this.el.terminalContainer.getBoundingClientRect();
+    const cellW = screenRect.width / rt.term.cols;
+    const cellH = screenRect.height / rt.term.rows;
+    if (!(cellW > 0 && cellH > 0)) return null;
+    return { screenRect, containerRect, cellW, cellH };
   }
 
-  async openTextSelectOverlay() {
-    const rt = this.runtimes.get(this.activeSessionId);
+  clientToBufferCell(rt, clientX, clientY, { roundX = false } = {}) {
+    const m = this.getTerminalMetrics(rt);
+    if (!m) return null;
+    const buf = rt.term.buffer.active;
+    const rawX = (clientX - m.screenRect.left) / m.cellW;
+    const rawY = (clientY - m.screenRect.top) / m.cellH;
+    const col = Math.max(0, Math.min(rt.term.cols - 1, roundX ? Math.round(rawX) : Math.floor(rawX)));
+    const vpRow = Math.max(0, Math.min(rt.term.rows - 1, Math.floor(rawY)));
+    const row = Math.max(0, Math.min(buf.length - 1, buf.viewportY + vpRow));
+    return { col, row, vpRow };
+  }
+
+  snapCellRangeForChar(rt, col, row) {
+    const buf = rt.term.buffer.active;
+    const line = buf.getLine(row);
+    let startCol = Math.max(0, Math.min(rt.term.cols - 1, col));
+    let endCol = Math.min(rt.term.cols, startCol + 1);
+    const cell = line?.getCell(startCol);
+    if (cell) {
+      const w = cell.getWidth();
+      if (w === 0 && startCol > 0) {
+        startCol -= 1;
+      } else if (w === 2) {
+        endCol = Math.min(rt.term.cols, startCol + 2);
+      }
+    }
+    return { startCol, endCol, row };
+  }
+
+  selectBufferRange(rt, startCol, startRow, endCol, endRow, { inclusiveB = true } = {}) {
+    const cols = rt.term.cols;
+    let aCol = Math.max(0, Math.min(cols, startCol));
+    let aRow = Math.max(0, Math.min(rt.term.buffer.active.length - 1, startRow));
+    let bCol = Math.max(0, Math.min(cols, endCol));
+    let bRow = Math.max(0, Math.min(rt.term.buffer.active.length - 1, endRow));
+
+    const aEarlier = aRow < bRow || (aRow === bRow && aCol <= bCol);
+    if (!aEarlier) {
+      [aCol, aRow, bCol, bRow] = [bCol, bRow, aCol, aRow];
+    }
+
+    const startSnap = this.snapCellRangeForChar(rt, Math.min(cols - 1, aCol), aRow);
+    aCol = startSnap.startCol;
+
+    if (inclusiveB) {
+      const endSnap = this.snapCellRangeForChar(rt, Math.min(cols - 1, bCol), bRow);
+      bCol = endSnap.endCol;
+    }
+
+    const len = Math.max(1, (bRow - aRow) * cols + (bCol - aCol));
+    rt.term.select(aCol, aRow, len);
+  }
+
+  selectSmartTokenAt(rt, col, row) {
+    const buf = rt.term.buffer.active;
+    const line = buf.getLine(row);
+    const cols = rt.term.cols;
+    if (!line) {
+      this.selectBufferRange(rt, col, row, col, row);
+      return { anchorA: { col, row }, anchorB: { col: Math.min(cols, col + 1), row } };
+    }
+
+    const isTokenChar = (ch) => /[A-Za-z0-9_.\-/:~@#%&?=+]/.test(ch);
+    const isCjkChar = (ch) => /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(ch);
+    const cellCharAt = (c) => {
+      const snap = this.snapCellRangeForChar(rt, c, row);
+      const cell = line.getCell(snap.startCol);
+      return { chars: cell ? cell.getChars() : '', startCol: snap.startCol, endCol: snap.endCol };
+    };
+
+    const hit = cellCharAt(col);
+    if (!hit.chars || hit.chars === ' ') {
+      const trimmed = line.translateToString(true);
+      if (trimmed.length > 0) {
+        const firstNonSpace = trimmed.search(/\S/);
+        const sCol = firstNonSpace >= 0 ? firstNonSpace : 0;
+        const eCol = Math.min(cols, trimmed.length);
+        const len = Math.max(1, eCol - sCol);
+        rt.term.select(sCol, row, len);
+        return { anchorA: { col: sCol, row }, anchorB: { col: eCol, row } };
+      }
+      rt.term.select(hit.startCol, row, Math.max(1, hit.endCol - hit.startCol));
+      return { anchorA: { col: hit.startCol, row }, anchorB: { col: hit.endCol, row } };
+    }
+
+    const matchFn = isTokenChar(hit.chars) ? isTokenChar : (isCjkChar(hit.chars) ? isCjkChar : null);
+    let sCol = hit.startCol;
+    let eCol = hit.endCol;
+    if (matchFn) {
+      while (sCol > 0) {
+        const prev = cellCharAt(sCol - 1);
+        if (!prev.chars || !matchFn(prev.chars)) break;
+        sCol = prev.startCol;
+      }
+      while (eCol < cols) {
+        const next = cellCharAt(eCol);
+        if (!next.chars || !matchFn(next.chars)) break;
+        eCol = next.endCol;
+      }
+    }
+
+    rt.term.select(sCol, row, Math.max(1, eCol - sCol));
+    return { anchorA: { col: sCol, row }, anchorB: { col: eCol, row } };
+  }
+
+  expandSelectionToLogicalLines(rt) {
     if (!rt) return;
+    const pos = rt.term.getSelectionPosition();
+    if (!pos) return;
+    const buf = rt.term.buffer.active;
+    let startY = pos.start.y;
+    let endY = pos.end.y;
+    while (startY > 0 && buf.getLine(startY)?.isWrapped) {
+      startY -= 1;
+    }
+    while (endY + 1 < buf.length && buf.getLine(endY + 1)?.isWrapped) {
+      endY += 1;
+    }
+    rt.term.selectLines(startY, endY);
+    this.showTouchSelectionUI = true;
+    this.updateSelectionUI(rt);
+  }
 
-    const contentEl = this.el.textSelectContent;
-    contentEl.style.fontFamily = this.settings.fontFamily;
-    contentEl.style.fontSize = `${this.settings.fontSize}px`;
+  toggleSelectionMode() {
+    this.selectionMode = !this.selectionMode;
+    this.el.textSelectBtn.classList.toggle('active', this.selectionMode);
+    this.el.terminalContainer.classList.toggle('select-mode', this.selectionMode);
+    const rt = this.runtimes.get(this.activeSessionId);
+    if (!this.selectionMode && !rt?.term.hasSelection()) {
+      this.showTouchSelectionUI = false;
+    }
+    this.updateSelectionUI(rt);
+    if (!this.selectionMode) {
+      this.focusActiveTerminal();
+    }
+  }
 
-    let text = this.extractTerminalBufferText(rt);
-    const activeMeta = this.sessions.find((s) => s.id === rt.id);
-    if (activeMeta?.tmux) {
-      try {
-        const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(rt.id)}/text`);
-        if (res.ok) {
-          const data = await res.json();
-          if (typeof data.text === 'string' && data.text.length > 0) {
-            text = data.text.replace(/\n+$/, '');
+  exitSelectionMode({ clearSelection = false } = {}) {
+    this.selectionMode = false;
+    this.el.textSelectBtn.classList.remove('active');
+    this.el.terminalContainer.classList.remove('select-mode');
+    const rt = this.runtimes.get(this.activeSessionId);
+    if (clearSelection && rt?.term.hasSelection()) {
+      rt.term.clearSelection();
+    }
+    if (!rt?.term.hasSelection()) {
+      this.showTouchSelectionUI = false;
+    }
+    this.updateSelectionUI(rt);
+    this.focusActiveTerminal();
+  }
+
+  updateSelectionUI(rt = this.runtimes.get(this.activeSessionId)) {
+    const hasSel = Boolean(rt && rt.id === this.activeSessionId && rt.term.hasSelection());
+    const showBanner = Boolean(this.selectionMode && !hasSel);
+    this.el.selectModeBanner.classList.toggle('hidden', !showBanner);
+
+    const showHandles = Boolean(hasSel && (this.showTouchSelectionUI || this.selectionMode));
+    const showToolbar = Boolean(hasSel && (this.showTouchSelectionUI || this.selectionMode || !this.settings.copyOnSelect));
+
+    if (!showToolbar) {
+      this.el.selectionHandles.classList.add('hidden');
+      this.el.selectionToolbar.classList.add('hidden');
+      return;
+    }
+
+    const pos = rt.term.getSelectionPosition();
+    const m = pos ? this.getTerminalMetrics(rt) : null;
+    if (!pos || !m) {
+      this.el.selectionHandles.classList.add('hidden');
+      this.el.selectionToolbar.classList.add('hidden');
+      return;
+    }
+
+    const ox = m.screenRect.left - m.containerRect.left;
+    const oy = m.screenRect.top - m.containerRect.top;
+    const vpY = rt.term.buffer.active.viewportY;
+    const rows = rt.term.rows;
+    const vpStartRow = pos.start.y - vpY;
+    const vpEndRow = pos.end.y - vpY;
+
+    if (showHandles) {
+      this.el.selectionHandles.classList.remove('hidden');
+      const startVisible = vpStartRow >= 0 && vpStartRow < rows;
+      this.el.selHandleStart.classList.toggle('hidden', !startVisible);
+      if (startVisible) {
+        const sx = ox + pos.start.x * m.cellW;
+        const sy = oy + (vpStartRow + 1) * m.cellH;
+        this.el.selHandleStart.style.left = `${Math.round(sx - 40)}px`;
+        this.el.selHandleStart.style.top = `${Math.round(sy)}px`;
+      }
+
+      const endVisible = vpEndRow >= 0 && vpEndRow < rows;
+      this.el.selHandleEnd.classList.toggle('hidden', !endVisible);
+      if (endVisible) {
+        const ex = ox + pos.end.x * m.cellW;
+        const ey = oy + (vpEndRow + 1) * m.cellH;
+        this.el.selHandleEnd.style.left = `${Math.round(ex)}px`;
+        this.el.selHandleEnd.style.top = `${Math.round(ey)}px`;
+      }
+    } else {
+      this.el.selectionHandles.classList.add('hidden');
+    }
+
+    const selText = rt.term.getSelection();
+    const tr = this.t();
+    this.el.selCopyBtn.textContent = selText.length > 0 ? `${tr.selCopyBtn} (${selText.length})` : tr.selCopyBtn;
+    this.el.selectionToolbar.classList.remove('hidden');
+
+    const tbRect = this.el.selectionToolbar.getBoundingClientRect();
+    const tbW = tbRect.width || 200;
+    const tbH = tbRect.height || 34;
+    const clampedStartRow = Math.max(0, Math.min(rows - 1, vpStartRow));
+    const clampedEndRow = Math.max(0, Math.min(rows - 1, vpEndRow));
+    const selTopPx = oy + clampedStartRow * m.cellH;
+    const selBottomPx = oy + (clampedEndRow + 1) * m.cellH;
+
+    let top = selTopPx - tbH - 10;
+    if (top < 8) {
+      top = selBottomPx + (showHandles ? 36 : 10);
+    }
+    top = Math.max(8, Math.min(m.containerRect.height - tbH - 8, top));
+
+    const midCol = vpStartRow === vpEndRow ? (pos.start.x + pos.end.x) / 2 : rt.term.cols / 2;
+    const desiredLeft = ox + midCol * m.cellW - tbW / 2;
+    const left = Math.max(8, Math.min(m.containerRect.width - tbW - 8, desiredLeft));
+
+    this.el.selectionToolbar.style.left = `${Math.round(left)}px`;
+    this.el.selectionToolbar.style.top = `${Math.round(top)}px`;
+  }
+
+  startSelectionAutoScroll(rt, getLastPoint, onScrollStep) {
+    let timer = null;
+    timer = setInterval(() => {
+      const pt = getLastPoint();
+      if (!pt || rt.id !== this.activeSessionId) return;
+      const box = this.el.terminalContainer.getBoundingClientRect();
+      const buf = rt.term.buffer.active;
+      let delta = 0;
+      if (pt.clientY < box.top + 28 && buf.viewportY > 0) {
+        delta = pt.clientY < box.top + 10 ? -2 : -1;
+      } else if (pt.clientY > box.bottom - 28 && buf.viewportY < buf.baseY) {
+        delta = pt.clientY > box.bottom - 10 ? 2 : 1;
+      }
+      if (delta !== 0) {
+        rt.term.scrollLines(delta);
+        onScrollStep(pt);
+      }
+    }, 65);
+    return () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+  }
+
+  bindSelectionHandles() {
+    const attachHandle = (handleEl, which) => {
+      let fixedAnchor = null;
+      let grabOffset = { dx: 0, dy: -16 };
+      let lastPt = null;
+      let stopAutoScroll = null;
+
+      const updateFromPoint = (clientX, clientY) => {
+        const rt = this.runtimes.get(this.activeSessionId);
+        if (!rt || !fixedAnchor) return;
+        const cell = this.clientToBufferCell(rt, clientX + grabOffset.dx, clientY + grabOffset.dy);
+        if (!cell) return;
+        if (which === 'start') {
+          const anchorAtEndCol = Math.max(0, fixedAnchor.x - 1);
+          const isBeforeOrEqual = cell.row < fixedAnchor.y || (cell.row === fixedAnchor.y && cell.col < fixedAnchor.x);
+          if (isBeforeOrEqual) {
+            const len = Math.max(1, (fixedAnchor.y - cell.row) * rt.term.cols + (fixedAnchor.x - cell.col));
+            rt.term.select(cell.col, cell.row, len);
+          } else {
+            this.selectBufferRange(rt, anchorAtEndCol, fixedAnchor.y, cell.col, cell.row, { inclusiveB: true });
+          }
+        } else {
+          const isAfter = cell.row > fixedAnchor.y || (cell.row === fixedAnchor.y && cell.col >= fixedAnchor.x);
+          if (isAfter) {
+            this.selectBufferRange(rt, fixedAnchor.x, fixedAnchor.y, cell.col, cell.row, { inclusiveB: true });
+          } else {
+            const anchorEndCol = Math.min(rt.term.cols, fixedAnchor.x + 1);
+            const len = Math.max(1, (fixedAnchor.y - cell.row) * rt.term.cols + (anchorEndCol - cell.col));
+            rt.term.select(cell.col, cell.row, len);
           }
         }
-      } catch {
-        // Fall back to local xterm buffer
-      }
-    }
+      };
 
-    contentEl.textContent = text;
-    this.el.textSelectOverlay.classList.remove('hidden');
+      const startDrag = (clientX, clientY) => {
+        const rt = this.runtimes.get(this.activeSessionId);
+        const pos = rt?.term.getSelectionPosition();
+        const m = rt ? this.getTerminalMetrics(rt) : null;
+        if (!rt || !pos || !m) return false;
 
-    const buf = rt.term.buffer.active;
-    const ratio = buf.baseY > 0 ? Math.min(1, Math.max(0, buf.viewportY / buf.baseY)) : 1;
-    requestAnimationFrame(() => {
-      const maxScroll = Math.max(0, contentEl.scrollHeight - contentEl.clientHeight);
-      contentEl.scrollTop = Math.round(maxScroll * ratio);
-    });
-  }
+        this.draggingSelection = true;
+        this.showTouchSelectionUI = true;
+        fixedAnchor = which === 'start' ? { ...pos.end } : { ...pos.start };
+        const moving = which === 'start' ? pos.start : pos.end;
+        const vpY = rt.term.buffer.active.viewportY;
+        const targetClientX = m.screenRect.left + (moving.x + (which === 'start' ? 0.25 : -0.25)) * m.cellW;
+        const targetClientY = m.screenRect.top + (moving.y - vpY + 0.5) * m.cellH;
+        grabOffset = { dx: targetClientX - clientX, dy: targetClientY - clientY };
+        lastPt = { clientX, clientY };
+        stopAutoScroll?.();
+        stopAutoScroll = this.startSelectionAutoScroll(
+          rt,
+          () => lastPt,
+          (pt) => updateFromPoint(pt.clientX, pt.clientY)
+        );
+        return true;
+      };
 
-  closeTextSelectOverlay() {
-    this.el.textSelectOverlay.classList.add('hidden');
-    this.focusActiveTerminal();
+      const endDrag = () => {
+        if (!fixedAnchor) return;
+        fixedAnchor = null;
+        lastPt = null;
+        this.draggingSelection = false;
+        stopAutoScroll?.();
+        stopAutoScroll = null;
+        this.updateSelectionUI();
+      };
+
+      handleEl.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        startDrag(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: false });
+
+      handleEl.addEventListener('touchmove', (e) => {
+        if (!fixedAnchor || e.touches.length !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        lastPt = { clientX: e.touches[0].clientX, clientY: e.touches[0].clientY };
+        updateFromPoint(lastPt.clientX, lastPt.clientY);
+      }, { passive: false });
+
+      handleEl.addEventListener('touchend', (e) => {
+        if (!fixedAnchor) return;
+        e.stopPropagation();
+        endDrag();
+      });
+
+      handleEl.addEventListener('touchcancel', endDrag);
+
+      handleEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!startDrag(e.clientX, e.clientY)) return;
+        const onMove = (ev) => {
+          lastPt = { clientX: ev.clientX, clientY: ev.clientY };
+          updateFromPoint(ev.clientX, ev.clientY);
+        };
+        const onUp = () => {
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          endDrag();
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+    };
+
+    attachHandle(this.el.selHandleStart, 'start');
+    attachHandle(this.el.selHandleEnd, 'end');
   }
 
   toggleExtraKeys() {
@@ -1363,6 +1708,11 @@ class ZTermApp {
     let mode = null; // null | 'scroll' | 'drawer' | 'ignore' | 'select'
     let inertiaRaf = null;
     let longPressTimer = null;
+    let selectAnchors = null;
+    let lastSelectPoint = null;
+    let stopAutoScroll = null;
+    let startedWithSelection = false;
+    let movedDuringTouch = false;
 
     const clearLongPress = () => {
       if (longPressTimer !== null) {
@@ -1381,6 +1731,24 @@ class ZTermApp {
     const getLineHeight = () => {
       const cellH = rt.term._core?._renderService?.dimensions?.css?.cell?.height;
       return cellH && cellH > 0 ? cellH : Math.max(16, Math.round(this.settings.fontSize * 1.25));
+    };
+
+    const updateSelectFromTouch = (clientX, clientY) => {
+      const cell = this.clientToBufferCell(rt, clientX, clientY);
+      if (!cell || !selectAnchors) return;
+      const { anchorA, anchorB } = selectAnchors;
+      const isAfterB = cell.row > anchorB.row || (cell.row === anchorB.row && cell.col >= anchorB.col);
+      if (isAfterB) {
+        this.selectBufferRange(rt, anchorA.col, anchorA.row, cell.col, cell.row, { inclusiveB: true });
+      } else {
+        const isBeforeA = cell.row < anchorA.row || (cell.row === anchorA.row && cell.col < anchorA.col);
+        if (isBeforeA) {
+          const len = Math.max(1, (anchorB.row - cell.row) * rt.term.cols + (anchorB.col - cell.col));
+          rt.term.select(cell.col, cell.row, len);
+        } else {
+          rt.term.select(anchorA.col, anchorA.row, Math.max(1, (anchorB.row - anchorA.row) * rt.term.cols + (anchorB.col - anchorA.col)));
+        }
+      }
     };
 
     const applyScrollDelta = (dy) => {
@@ -1412,6 +1780,8 @@ class ZTermApp {
     rt.paneEl.addEventListener('touchstart', (e) => {
       stopInertia();
       clearLongPress();
+      stopAutoScroll?.();
+      stopAutoScroll = null;
       if (e.touches.length !== 1) {
         startX = null;
         startY = null;
@@ -1427,15 +1797,49 @@ class ZTermApp {
       accumY = 0;
       velocity = 0;
       mode = null;
+      selectAnchors = null;
+      lastSelectPoint = null;
+      startedWithSelection = rt.term.hasSelection() && this.showTouchSelectionUI;
+      movedDuringTouch = false;
+
+      if (this.selectionMode) {
+        const cell = this.clientToBufferCell(rt, t.clientX, t.clientY);
+        if (cell) {
+          mode = 'select';
+          this.draggingSelection = true;
+          this.showTouchSelectionUI = true;
+          selectAnchors = {
+            anchorA: { col: cell.col, row: cell.row },
+            anchorB: { col: Math.min(rt.term.cols, cell.col + 1), row: cell.row },
+          };
+          lastSelectPoint = { clientX: t.clientX, clientY: t.clientY };
+          stopAutoScroll = this.startSelectionAutoScroll(
+            rt,
+            () => lastSelectPoint,
+            (pt) => updateSelectFromTouch(pt.clientX, pt.clientY)
+          );
+        }
+        return;
+      }
 
       longPressTimer = setTimeout(() => {
         longPressTimer = null;
         if (mode === null && rt.id === this.activeSessionId) {
+          const cell = this.clientToBufferCell(rt, startX, startY);
+          if (!cell) return;
           mode = 'select';
+          this.draggingSelection = true;
+          this.showTouchSelectionUI = true;
           navigator.vibrate?.(15);
-          this.openTextSelectOverlay();
+          selectAnchors = this.selectSmartTokenAt(rt, cell.col, cell.row);
+          lastSelectPoint = { clientX: startX, clientY: startY };
+          stopAutoScroll = this.startSelectionAutoScroll(
+            rt,
+            () => lastSelectPoint,
+            (pt) => updateSelectFromTouch(pt.clientX, pt.clientY)
+          );
         }
-      }, 450);
+      }, 360);
     }, { passive: true });
 
     rt.paneEl.addEventListener('touchmove', (e) => {
@@ -1448,6 +1852,14 @@ class ZTermApp {
 
       if (Math.abs(dxTotal) > 6 || Math.abs(dyTotal) > 6) {
         clearLongPress();
+        movedDuringTouch = true;
+      }
+
+      if (mode === 'select') {
+        e.preventDefault();
+        lastSelectPoint = { clientX: curX, clientY: curY };
+        updateSelectFromTouch(curX, curY);
+        return;
       }
 
       if (mode === null) {
@@ -1481,6 +1893,31 @@ class ZTermApp {
 
     const finishTouch = () => {
       clearLongPress();
+      stopAutoScroll?.();
+      stopAutoScroll = null;
+
+      if (mode === 'select') {
+        this.draggingSelection = false;
+        if (!movedDuringTouch && this.selectionMode && startX !== null && startY !== null) {
+          const cell = this.clientToBufferCell(rt, startX, startY);
+          if (cell) this.selectSmartTokenAt(rt, cell.col, cell.row);
+        }
+        startX = null;
+        startY = null;
+        lastY = null;
+        mode = null;
+        selectAnchors = null;
+        lastSelectPoint = null;
+        this.updateSelectionUI(rt);
+        return;
+      }
+
+      if (startedWithSelection && mode === null && !movedDuringTouch && !this.selectionMode) {
+        rt.term.clearSelection();
+        this.showTouchSelectionUI = false;
+        this.updateSelectionUI(rt);
+      }
+
       const wasScrolling = mode === 'scroll';
       const v0 = velocity;
       const buf = rt.term.buffer.active;
@@ -1634,10 +2071,32 @@ class ZTermApp {
       this.openSettings();
     });
 
-    // Top bar actions
+    // Top bar & in-place selection actions
     this.el.extraKeysToggleBtn.addEventListener('click', () => this.toggleExtraKeys());
-    this.el.textSelectBtn.addEventListener('click', () => this.openTextSelectOverlay());
-    this.el.textSelectCloseBtn.addEventListener('click', () => this.closeTextSelectOverlay());
+    this.el.textSelectBtn.addEventListener('click', () => this.toggleSelectionMode());
+    this.el.selectModeExitBtn.addEventListener('click', () => this.exitSelectionMode());
+    this.el.selCopyBtn.addEventListener('click', async () => {
+      await this.copyActiveSelection({ clear: true });
+      if (this.selectionMode) {
+        this.exitSelectionMode({ clearSelection: false });
+      } else {
+        this.showTouchSelectionUI = false;
+        this.updateSelectionUI();
+      }
+    });
+    this.el.selLineBtn.addEventListener('click', () => {
+      const rt = this.runtimes.get(this.activeSessionId);
+      this.expandSelectionToLogicalLines(rt);
+    });
+    this.el.selAllBtn.addEventListener('click', () => {
+      const rt = this.runtimes.get(this.activeSessionId);
+      if (!rt) return;
+      this.showTouchSelectionUI = true;
+      rt.term.selectAll();
+      this.updateSelectionUI(rt);
+    });
+    this.el.selClearBtn.addEventListener('click', () => this.exitSelectionMode({ clearSelection: true }));
+    this.bindSelectionHandles();
     this.el.fontDecBtn.addEventListener('click', () => this.adjustFontSize(-1));
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));
     this.el.pasteBtn.addEventListener('click', () => this.pasteToActive());

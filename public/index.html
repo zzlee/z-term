@@ -131,16 +131,25 @@
       <div id="terminal-container" class="terminal-container">
         <div id="bell-flash" class="bell-flash"></div>
         <div id="drop-overlay" class="drop-overlay hidden">放開以上傳照片／檔案並貼上路徑</div>
-        <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" title="捲動到底部 (Shift+End)" aria-label="捲動到底部">↓ 回到底部</button>
-      </div>
-
-      <!-- Native Selectable Text Overlay (for mobile long-press / touch selection) -->
-      <div id="text-select-overlay" class="text-select-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="text-select-title">
-        <div class="text-select-header">
-          <span id="text-select-title" class="text-select-title">長按並拖曳選取文字</span>
-          <button id="text-select-close-btn" class="icon-btn" aria-label="關閉選取模式">✕</button>
+        <div id="select-mode-banner" class="select-mode-banner hidden" role="status">
+          <span id="select-mode-banner-text">單指拖曳選取文字</span>
+          <button id="select-mode-exit-btn" class="select-pill-btn" type="button">完成</button>
         </div>
-        <pre id="text-select-content" class="text-select-content"></pre>
+        <div id="selection-handles" class="selection-handles hidden" aria-hidden="true">
+          <div id="sel-handle-start" class="sel-handle sel-handle-start" role="slider" aria-label="選取起點">
+            <span class="sel-handle-dot"></span>
+          </div>
+          <div id="sel-handle-end" class="sel-handle sel-handle-end" role="slider" aria-label="選取終點">
+            <span class="sel-handle-dot"></span>
+          </div>
+        </div>
+        <div id="selection-toolbar" class="selection-toolbar hidden" role="toolbar" aria-label="選取操作">
+          <button id="sel-copy-btn" class="sel-tool-btn sel-tool-primary" type="button">複製</button>
+          <button id="sel-line-btn" class="sel-tool-btn" type="button">整行</button>
+          <button id="sel-all-btn" class="sel-tool-btn" type="button">全選</button>
+          <button id="sel-clear-btn" class="sel-tool-btn" type="button" aria-label="清除選取">✕</button>
+        </div>
+        <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" title="捲動到底部 (Shift+End)" aria-label="捲動到底部">↓ 回到底部</button>
       </div>
 
       <!-- Termux Extra Keys Bar -->
