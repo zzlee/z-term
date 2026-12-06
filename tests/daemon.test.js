@@ -211,3 +211,72 @@ test('z-termd tracks monotonic seq across 512KB scrollback wrap', async () => {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('z-termd auto-closes on clean exit 0 and restarts in place after non-zero exit', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-daemon-exit-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  let srv = null;
+
+  try {
+    srv = await startServerWithDaemon(socketPath);
+
+    // 1. Session exiting cleanly (exit 0) should auto-close and leave list empty
+    const res1 = await fetch(`${srv.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'clean-exit', failsafe: true }),
+    });
+    const { session: s1 } = await res1.json();
+    const ws1 = new WebSocket(`${srv.wsBaseUrl}/ws/term/${s1.id}`);
+    await waitForMessage(ws1, (m) => m.type === 'init');
+    const exit0Promise = waitForMessage(ws1, (m) => m.type === 'exit');
+    ws1.send(JSON.stringify({ type: 'input', data: 'exit 0\n' }));
+    const exit0 = await exit0Promise;
+    assert.equal(exit0.exitCode, 0);
+    assert.equal(exit0.autoClosed, true);
+    ws1.close();
+
+    const listAfter0 = await (await fetch(`${srv.baseUrl}/api/sessions`)).json();
+    assert.equal(listAfter0.sessions.length, 0);
+
+    // 2. Session exiting non-zero (exit 7) stays visible and can be restarted in place
+    const res2 = await fetch(`${srv.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'crash-exit', failsafe: true }),
+    });
+    const { session: s2 } = await res2.json();
+    const ws2 = new WebSocket(`${srv.wsBaseUrl}/ws/term/${s2.id}`);
+    await waitForMessage(ws2, (m) => m.type === 'init');
+    const exit7Promise = waitForMessage(ws2, (m) => m.type === 'exit');
+    ws2.send(JSON.stringify({ type: 'input', data: 'exit 7\n' }));
+    const exit7 = await exit7Promise;
+    assert.equal(exit7.exitCode, 7);
+    assert.equal(exit7.autoClosed, false);
+
+    const listAfter7 = await (await fetch(`${srv.baseUrl}/api/sessions`)).json();
+    assert.equal(listAfter7.sessions.length, 1);
+    assert.equal(listAfter7.sessions[0].alive, false);
+    assert.equal(listAfter7.sessions[0].exitCode, 7);
+
+    const restartRes = await fetch(`${srv.baseUrl}/api/sessions/${s2.id}/restart`, {
+      method: 'POST',
+    });
+    assert.equal(restartRes.status, 200);
+    const { session: restarted } = await restartRes.json();
+    assert.equal(restarted.id, s2.id);
+    assert.equal(restarted.name, 'crash-exit');
+    assert.equal(restarted.alive, true);
+    assert.equal(restarted.exitCode, null);
+
+    const afterRestartOut = collectOutputUntil(ws2, 'RESTARTED_OK');
+    ws2.send(JSON.stringify({ type: 'input', data: 'printf "%s%s\\n" "RESTARTED" "_OK"\n' }));
+    await afterRestartOut;
+    ws2.close();
+  } finally {
+    if (srv) await srv.closeAll();
+    await daemon.closeDaemon();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -101,36 +101,99 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     }
   }
 
-  function createSession({ name, cols = 80, rows = 24, cwd, failsafe = false } = {}) {
-    const index = nextIndex++;
-    const id = `d${index}-${Math.random().toString(36).slice(2, 7)}`;
-    const shell = failsafe ? resolveFailsafeShell() : resolveDefaultShell();
-    const shellArgs = failsafe
+  function spawnSessionPty(session) {
+    const shellArgs = session.failsafe
       ? []
-      : shell.endsWith('bash') || shell.endsWith('zsh')
+      : session.shell.endsWith('bash') || session.shell.endsWith('zsh')
         ? ['-l']
         : [];
-    const safeCols = clampDimension(cols, 2, 500, 80);
-    const safeRows = clampDimension(rows, 1, 200, 24);
-    const workingDir = cwd && existsSync(cwd) ? cwd : resolvedDefaultCwd;
-    const trimmedName = typeof name === 'string' ? name.trim().slice(0, 48) : '';
-    const displayName = trimmedName || (failsafe ? `Failsafe ${index}` : `Session ${index}`);
-
     const env = {
       ...process.env,
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
       LANG: process.env.LANG || 'en_US.UTF-8',
-      ZTERM_SESSION: id,
+      ZTERM_SESSION: session.id,
     };
-
-    const ptyProcess = pty.spawn(shell, shellArgs, {
+    const ptyProcess = pty.spawn(session.shell, shellArgs, {
       name: 'xterm-256color',
-      cols: safeCols,
-      rows: safeRows,
-      cwd: workingDir,
+      cols: session.cols,
+      rows: session.rows,
+      cwd: session.cwd,
       env,
     });
+    session.pty = ptyProcess;
+    session.alive = true;
+    session.exitCode = null;
+    session.signal = null;
+
+    ptyProcess.onData((data) => {
+      if (session.pty !== ptyProcess) return;
+      session.lastActivityAt = Date.now();
+      appendScrollback(session, data);
+      broadcastEvent({
+        event: 'output',
+        sessionId: session.id,
+        data,
+        seq: session.seq,
+      });
+    });
+
+    ptyProcess.onExit(({ exitCode, signal }) => {
+      if (session.pty !== ptyProcess || !sessions.has(session.id)) return;
+      session.pty = null;
+      const code = exitCode ?? 0;
+      const sig = signal ?? null;
+
+      // Clean shell exit (exit 0 / Ctrl+D without crash signal): auto-close session cleanly
+      if (code === 0 && !sig) {
+        session.alive = false;
+        session.exitCode = 0;
+        session.signal = null;
+        broadcastEvent({
+          event: 'exit',
+          sessionId: session.id,
+          exitCode: 0,
+          signal: null,
+          autoClosed: true,
+        });
+        sessions.delete(session.id);
+        broadcastSessionsChanged();
+        return;
+      }
+
+      session.alive = false;
+      session.exitCode = code;
+      session.signal = sig;
+      const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - press Enter or click Restart]\x1b[0m\r\n`;
+      appendScrollback(session, exitMsg);
+      broadcastEvent({
+        event: 'output',
+        sessionId: session.id,
+        data: exitMsg,
+        seq: session.seq,
+      });
+      broadcastEvent({
+        event: 'exit',
+        sessionId: session.id,
+        exitCode: session.exitCode,
+        signal: session.signal,
+        autoClosed: false,
+      });
+      broadcastSessionsChanged();
+    });
+
+    return ptyProcess;
+  }
+
+  function createSession({ name, cols = 80, rows = 24, cwd, failsafe = false } = {}) {
+    const index = nextIndex++;
+    const id = `d${index}-${Math.random().toString(36).slice(2, 7)}`;
+    const shell = failsafe ? resolveFailsafeShell() : resolveDefaultShell();
+    const safeCols = clampDimension(cols, 2, 500, 80);
+    const safeRows = clampDimension(rows, 1, 200, 24);
+    const workingDir = cwd && existsSync(cwd) ? cwd : resolvedDefaultCwd;
+    const trimmedName = typeof name === 'string' ? name.trim().slice(0, 48) : '';
+    const displayName = trimmedName || (failsafe ? `Failsafe ${index}` : `Session ${index}`);
 
     const session = {
       id,
@@ -149,43 +212,11 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       scrollback: '',
       seq: 0,
       scrollbackStartSeq: 0,
-      pty: ptyProcess,
+      pty: null,
     };
 
-    ptyProcess.onData((data) => {
-      session.lastActivityAt = Date.now();
-      appendScrollback(session, data);
-      broadcastEvent({
-        event: 'output',
-        sessionId: session.id,
-        data,
-        seq: session.seq,
-      });
-    });
-
-    ptyProcess.onExit(({ exitCode, signal }) => {
-      session.alive = false;
-      session.exitCode = exitCode ?? 0;
-      session.signal = signal ?? null;
-      session.pty = null;
-      const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - close or restart session]\x1b[0m\r\n`;
-      appendScrollback(session, exitMsg);
-      broadcastEvent({
-        event: 'output',
-        sessionId: session.id,
-        data: exitMsg,
-        seq: session.seq,
-      });
-      broadcastEvent({
-        event: 'exit',
-        sessionId: session.id,
-        exitCode: session.exitCode,
-        signal: session.signal,
-      });
-      broadcastSessionsChanged();
-    });
-
     sessions.set(id, session);
+    spawnSessionPty(session);
     broadcastSessionsChanged();
     return serializeSession(session);
   }
@@ -282,19 +313,47 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         return reply({ ok: true });
       }
 
-      case 'kill': {
+      case 'restart': {
         const session = sessions.get(msg.sessionId);
         if (!session) return reply({ ok: false, error: 'Session not found' });
         if (session.pty) {
+          const oldPty = session.pty;
+          session.pty = null;
           try {
-            session.pty.kill();
+            oldPty.kill();
           } catch {
             // Already exited
           }
-          session.pty = null;
         }
+        const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
+        appendScrollback(session, notice);
+        broadcastEvent({
+          event: 'output',
+          sessionId: session.id,
+          data: notice,
+          seq: session.seq,
+        });
+        spawnSessionPty(session);
+        const serialized = serializeSession(session);
+        broadcastEvent({ event: 'meta', sessionId: session.id, session: serialized });
+        broadcastSessionsChanged();
+        return reply({ ok: true, session: serialized });
+      }
+
+      case 'kill': {
+        const session = sessions.get(msg.sessionId);
+        if (!session) return reply({ ok: false, error: 'Session not found' });
+        const oldPty = session.pty;
+        session.pty = null;
         session.alive = false;
         sessions.delete(msg.sessionId);
+        if (oldPty) {
+          try {
+            oldPty.kill();
+          } catch {
+            // Already exited
+          }
+        }
         broadcastSessionsChanged();
         return reply({ ok: true });
       }

@@ -113,6 +113,10 @@ class ZTermApp {
       selLineBtn: document.getElementById('sel-line-btn'),
       selAllBtn: document.getElementById('sel-all-btn'),
       selClearBtn: document.getElementById('sel-clear-btn'),
+      exitedBanner: document.getElementById('exited-banner'),
+      exitedBannerText: document.getElementById('exited-banner-text'),
+      exitedRestartBtn: document.getElementById('exited-restart-btn'),
+      exitedCloseBtn: document.getElementById('exited-close-btn'),
       toast: document.getElementById('toast'),
       searchToggleBtn: document.getElementById('search-toggle-btn'),
       searchBar: document.getElementById('search-bar'),
@@ -218,7 +222,10 @@ class ZTermApp {
     this.el.selectModeExitBtn.textContent = tr.selectModeDone;
     this.el.selLineBtn.textContent = tr.selLineBtn;
     this.el.selAllBtn.textContent = tr.selAllBtn;
+    this.el.exitedRestartBtn.textContent = tr.exitedRestartBtn;
+    this.el.exitedCloseBtn.textContent = tr.exitedCloseBtn;
     this.updateSelectionUI();
+    this.updateExitedBanner();
 
     this.el.settingsTitle.textContent = tr.settingsTitle;
     const setText = (id, text) => {
@@ -372,6 +379,7 @@ class ZTermApp {
       const res = await this.apiFetch('/api/sessions');
       const data = await res.json();
       this.sessions = data.sessions || [];
+      this._bootstrapped = true;
       if (this.sessions.length === 0) {
         await this.createSession({ failsafe: false, silent: true });
       } else {
@@ -441,10 +449,17 @@ class ZTermApp {
       this.activeSessionId = null;
       this.el.activeSessionLabel.textContent = this.t().noSessions;
       this.el.activeProcessBadge.textContent = '-';
+      if (this._bootstrapped && !this._creatingFallbackSession) {
+        this._creatingFallbackSession = true;
+        this.createSession({ failsafe: false, silent: true }).finally(() => {
+          this._creatingFallbackSession = false;
+        });
+      }
     }
 
     this.renderSessionList();
     this.updateActiveHeader();
+    this.updateExitedBanner();
   }
 
   async createSession({ failsafe = false, silent = false } = {}) {
@@ -472,6 +487,30 @@ class ZTermApp {
     } catch (err) {
       if (err.message !== 'Unauthorized') {
         this.showToast(this.t().toastCreateFailed);
+      }
+    }
+  }
+
+  async restartSession(id) {
+    if (!id) return;
+    try {
+      const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(id)}/restart`, {
+        method: 'POST',
+      });
+      if (!res.ok) throw new Error('Failed to restart session');
+      const { session } = await res.json();
+      const idx = this.sessions.findIndex((s) => s.id === id);
+      if (idx !== -1) {
+        this.sessions[idx] = session;
+      }
+      this.renderSessionList();
+      this.updateActiveHeader();
+      this.updateExitedBanner();
+      this.focusActiveTerminal();
+      this.showToast(this.t().toastRestarted(session.name));
+    } catch (err) {
+      if (err.message !== 'Unauthorized') {
+        this.showToast(this.t().toastRestartFailed);
       }
     }
   }
@@ -779,7 +818,25 @@ class ZTermApp {
           rt.lastSeq = (rt.lastSeq || 0) + msg.data.length;
         }
       } else if (msg.type === 'exit') {
-        this.showToast(this.t().toastExited(msg.exitCode));
+        const s = this.sessions.find((item) => item.id === rt.id);
+        if (s) {
+          s.alive = false;
+          s.exitCode = msg.exitCode ?? 0;
+        }
+        this.renderSessionList();
+        this.updateActiveHeader();
+        this.updateExitedBanner();
+        if (!msg.autoClosed) {
+          this.showToast(this.t().toastExited(msg.exitCode));
+        }
+      } else if (msg.type === 'meta' && msg.session) {
+        const idx = this.sessions.findIndex((item) => item.id === rt.id);
+        if (idx !== -1) {
+          this.sessions[idx] = msg.session;
+        }
+        this.renderSessionList();
+        this.updateActiveHeader();
+        this.updateExitedBanner();
       }
     });
 
@@ -852,11 +909,25 @@ class ZTermApp {
 
   updateActiveHeader() {
     const active = this.sessions.find((s) => s.id === this.activeSessionId);
-    if (!active) return;
+    if (!active) {
+      this.updateExitedBanner();
+      return;
+    }
     this.el.activeSessionLabel.textContent = active.name;
     this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || this.t().shellFallback) : this.t().exited;
     const rt = this.runtimes.get(active.id);
     document.title = rt?.title ? `${rt.title} — z-term` : `${active.name} — z-term`;
+    this.updateExitedBanner();
+  }
+
+  updateExitedBanner() {
+    const active = this.sessions.find((s) => s.id === this.activeSessionId);
+    if (!active || active.alive) {
+      this.el.exitedBanner?.classList.add('hidden');
+      return;
+    }
+    this.el.exitedBannerText.textContent = this.t().exitedBanner(active.exitCode ?? 0);
+    this.el.exitedBanner.classList.remove('hidden');
   }
 
   renderSessionList() {
@@ -906,6 +977,18 @@ class ZTermApp {
         e.stopPropagation();
         this.killSession(session.id);
       });
+
+      if (!session.alive) {
+        const restartBtn = document.createElement('button');
+        restartBtn.className = 'session-item-btn';
+        restartBtn.title = this.t().restartActionTitle;
+        restartBtn.textContent = '↻';
+        restartBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.restartSession(session.id);
+        });
+        actions.appendChild(restartBtn);
+      }
 
       actions.appendChild(renameBtn);
       actions.appendChild(closeBtn);
@@ -1079,6 +1162,13 @@ class ZTermApp {
   }
 
   sendInput(rt, data) {
+    const meta = this.sessions.find((s) => s.id === rt.id);
+    if (meta && !meta.alive) {
+      if (data === '\r' || data === '\n') {
+        this.restartSession(rt.id);
+      }
+      return;
+    }
     if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
       rt.ws.send(JSON.stringify({ type: 'input', data }));
     }
@@ -2096,6 +2186,10 @@ class ZTermApp {
       this.updateSelectionUI(rt);
     });
     this.el.selClearBtn.addEventListener('click', () => this.exitSelectionMode({ clearSelection: true }));
+    this.el.exitedRestartBtn.addEventListener('click', () => this.restartSession(this.activeSessionId));
+    this.el.exitedCloseBtn.addEventListener('click', () => {
+      if (this.activeSessionId) this.killSession(this.activeSessionId);
+    });
     this.bindSelectionHandles();
     this.el.fontDecBtn.addEventListener('click', () => this.adjustFontSize(-1));
     this.el.fontIncBtn.addEventListener('click', () => this.adjustFontSize(1));

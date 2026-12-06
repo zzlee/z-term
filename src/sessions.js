@@ -183,59 +183,71 @@ export class SessionManager extends EventEmitter {
       pty: null,
       clients: new Set(),
       _detaching: false,
+      customArgs: Array.isArray(args) ? args : null,
     };
 
-    const env = this._buildPtyEnv(id);
-    let ptyProcess;
-    if (useTmux) {
-      execFileSync(
-        this.tmuxBinary,
-        [
-          'new-session', '-d', '-s', id, '-x', String(safeCols), '-y', String(safeRows), '-c', workingDir,
-          ';', 'set-option', '-t', id, '@zterm_name', displayName,
-          ';', 'set-option', '-t', id, '@zterm_index', String(index),
-          ';', 'set-option', '-t', id, 'mouse', 'on',
-          ';', 'set-option', '-t', id, 'set-clipboard', 'on',
-          ';', 'set-option', '-t', id, 'history-limit', '10000',
-          ';', 'set-option', '-t', id, 'status', this.tmuxStatus ? 'on' : 'off',
-        ],
-        { cwd: workingDir, env, stdio: 'ignore' }
-      );
-      ptyProcess = pty.spawn(
-        this.tmuxBinary,
-        ['attach-session', '-t', id],
-        {
-          name: 'xterm-256color',
-          cols: safeCols,
-          rows: safeRows,
-          cwd: workingDir,
-          env,
-        }
-      );
-    } else {
-      const shellArgs = Array.isArray(args)
-        ? args
-        : failsafe
-          ? []
-          : shell.endsWith('bash') || shell.endsWith('zsh')
-            ? ['-l']
-            : [];
-
-      ptyProcess = pty.spawn(shell, shellArgs, {
-        name: 'xterm-256color',
-        cols: safeCols,
-        rows: safeRows,
-        cwd: workingDir,
-        env,
-      });
-    }
-
-    session.pty = ptyProcess;
-    this._bindPtyEvents(session, ptyProcess);
+    this._spawnSessionPty(session);
 
     this.sessions.set(id, session);
     this.emit('sessions-changed', this.listSessions());
     return this.serializeSession(session);
+  }
+
+  _spawnSessionPty(session) {
+    const env = this._buildPtyEnv(session.id);
+    let ptyProcess;
+    if (session.tmux && this.tmuxBinary) {
+      if (!this._tmuxHasSession(session.tmuxName)) {
+        execFileSync(
+          this.tmuxBinary,
+          [
+            'new-session', '-d', '-s', session.tmuxName, '-x', String(session.cols), '-y', String(session.rows), '-c', session.cwd,
+            ';', 'set-option', '-t', session.tmuxName, '@zterm_name', session.name,
+            ';', 'set-option', '-t', session.tmuxName, '@zterm_index', String(session.index),
+            ';', 'set-option', '-t', session.tmuxName, 'mouse', 'on',
+            ';', 'set-option', '-t', session.tmuxName, 'set-clipboard', 'on',
+            ';', 'set-option', '-t', session.tmuxName, 'history-limit', '10000',
+            ';', 'set-option', '-t', session.tmuxName, 'status', this.tmuxStatus ? 'on' : 'off',
+          ],
+          { cwd: session.cwd, env, stdio: 'ignore' }
+        );
+      }
+      ptyProcess = pty.spawn(
+        this.tmuxBinary,
+        ['attach-session', '-t', session.tmuxName],
+        {
+          name: 'xterm-256color',
+          cols: session.cols,
+          rows: session.rows,
+          cwd: session.cwd,
+          env,
+        }
+      );
+    } else {
+      const shellArgs = Array.isArray(session.customArgs)
+        ? session.customArgs
+        : session.failsafe
+          ? []
+          : session.shell.endsWith('bash') || session.shell.endsWith('zsh')
+            ? ['-l']
+            : [];
+
+      ptyProcess = pty.spawn(session.shell, shellArgs, {
+        name: 'xterm-256color',
+        cols: session.cols,
+        rows: session.rows,
+        cwd: session.cwd,
+        env,
+      });
+    }
+
+    session._detaching = false;
+    session.alive = true;
+    session.exitCode = null;
+    session.signal = null;
+    session.pty = ptyProcess;
+    this._bindPtyEvents(session, ptyProcess);
+    return ptyProcess;
   }
 
   /**
@@ -279,7 +291,7 @@ export class SessionManager extends EventEmitter {
     });
 
     ptyProcess.onExit(({ exitCode, signal }) => {
-      if (session._detaching) {
+      if (session._detaching || session.pty !== ptyProcess || !this.sessions.has(session.id)) {
         return;
       }
 
@@ -290,10 +302,36 @@ export class SessionManager extends EventEmitter {
       }
 
       session.pty = null;
+      const code = exitCode ?? 0;
+      const sig = signal ?? null;
+
+      if (code === 0 && !sig) {
+        session.alive = false;
+        session.exitCode = 0;
+        session.signal = null;
+        this._broadcastToSession(session, {
+          type: 'exit',
+          exitCode: 0,
+          signal: null,
+          autoClosed: true,
+        });
+        for (const client of session.clients) {
+          try {
+            client.close(1000, 'Session exited');
+          } catch {
+            // Ignore
+          }
+        }
+        session.clients.clear();
+        this.sessions.delete(session.id);
+        this.emit('sessions-changed', this.listSessions());
+        return;
+      }
+
       session.alive = false;
-      session.exitCode = exitCode ?? 0;
-      session.signal = signal ?? null;
-      const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - close or restart session]\x1b[0m\r\n`;
+      session.exitCode = code;
+      session.signal = sig;
+      const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - press Enter or click Restart]\x1b[0m\r\n`;
       session.scrollback += exitMsg;
       if (session.scrollback.length > MAX_SCROLLBACK_CHARS) {
         session.scrollback = session.scrollback.slice(-MAX_SCROLLBACK_CHARS);
@@ -306,6 +344,7 @@ export class SessionManager extends EventEmitter {
         type: 'exit',
         exitCode: session.exitCode,
         signal: session.signal,
+        autoClosed: false,
       });
       this.emit('sessions-changed', this.listSessions());
     });
@@ -550,6 +589,44 @@ export class SessionManager extends EventEmitter {
     if (!session) return;
     session.clients.delete(ws);
     this.emit('sessions-changed', this.listSessions());
+  }
+
+  /**
+   * Restart an exited (or live) session in place with the same ID and metadata.
+   */
+  restartSession(id) {
+    const session = this.sessions.get(id);
+    if (!session) return null;
+    if (session.pty) {
+      session._detaching = true;
+      const oldPty = session.pty;
+      session.pty = null;
+      try {
+        oldPty.kill();
+      } catch {
+        // Already exited
+      }
+    }
+    if (session.tmux && this.tmuxBinary && this._tmuxHasSession(session.tmuxName)) {
+      try {
+        execFileSync(this.tmuxBinary, ['kill-session', '-t', session.tmuxName], {
+          stdio: 'ignore',
+        });
+      } catch {
+        // Already exited
+      }
+    }
+    const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
+    session.scrollback += notice;
+    if (session.scrollback.length > MAX_SCROLLBACK_CHARS) {
+      session.scrollback = session.scrollback.slice(-MAX_SCROLLBACK_CHARS);
+    }
+    this._broadcastToSession(session, { type: 'output', data: notice });
+    this._spawnSessionPty(session);
+    const serialized = this.serializeSession(session);
+    this._broadcastToSession(session, { type: 'meta', session: serialized });
+    this.emit('sessions-changed', this.listSessions());
+    return serialized;
   }
 
   /**

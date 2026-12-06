@@ -353,6 +353,23 @@ export function createAppServer({
     }
   });
 
+  app.post('/api/sessions/:id/restart', async (req, res) => {
+    const id = req.params.id;
+    try {
+      if (daemonClient?.hasSession(id)) {
+        const restarted = await daemonClient.restartSession(id);
+        return res.json({ session: restarted });
+      }
+      const restarted = manager.restartSession(id);
+      if (!restarted) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      return res.json({ session: restarted });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Restart failed' });
+    }
+  });
+
   app.delete('/api/sessions/:id', async (req, res) => {
     const id = req.params.id;
     try {

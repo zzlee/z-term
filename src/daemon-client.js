@@ -177,6 +177,7 @@ export class DaemonClient extends EventEmitter {
         type: 'exit',
         exitCode: msg.exitCode,
         signal: msg.signal,
+        autoClosed: Boolean(msg.autoClosed),
       });
       return;
     }
@@ -255,6 +256,16 @@ export class DaemonClient extends EventEmitter {
     if (res.session) {
       this.sessionsCache.set(id, res.session);
     }
+    return res.session;
+  }
+
+  async restartSession(id) {
+    await this.ensureConnected();
+    const res = await this.request({ op: 'restart', sessionId: id });
+    if (res.session) {
+      this.sessionsCache.set(id, res.session);
+    }
+    this.emit('sessions-changed', this.listSessions());
     return res.session;
   }
 
