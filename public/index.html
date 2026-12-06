@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
@@ -18,23 +18,23 @@
           <span class="drawer-logo">$_</span>
           <div>
             <div class="drawer-title">z-term</div>
-            <div id="connection-status" class="drawer-subtitle">Connected</div>
+            <div id="connection-status" class="drawer-subtitle">已連線</div>
           </div>
         </div>
-        <button id="drawer-close-btn" class="icon-btn" title="Close drawer" aria-label="Close drawer">✕</button>
+        <button id="drawer-close-btn" class="icon-btn" title="關閉側欄" aria-label="關閉側欄">✕</button>
       </div>
 
-      <div class="drawer-section-label">SESSIONS</div>
-      <ul id="session-list" class="session-list" role="listbox" aria-label="Sessions"></ul>
+      <div id="drawer-section-label" class="drawer-section-label">工作階段</div>
+      <ul id="session-list" class="session-list" role="listbox" aria-label="工作階段"></ul>
 
       <div class="drawer-footer">
         <div class="drawer-footer-row">
-          <button id="drawer-keyboard-btn" class="drawer-action-btn" title="Toggle Extra Keys">KEYBOARD</button>
-          <button id="drawer-settings-btn" class="drawer-action-btn" title="Open Settings">SETTINGS</button>
+          <button id="drawer-keyboard-btn" class="drawer-action-btn" title="顯示／隱藏輔助鍵盤">輔助鍵盤</button>
+          <button id="drawer-settings-btn" class="drawer-action-btn" title="開啟設定">設定</button>
         </div>
         <div class="drawer-footer-row">
-          <button id="new-session-btn" class="drawer-primary-btn" title="New Session (Ctrl+Alt+N)">NEW SESSION</button>
-          <button id="new-failsafe-btn" class="drawer-secondary-btn" title="New Failsafe (/bin/sh) Session">FAILSAFE</button>
+          <button id="new-session-btn" class="drawer-primary-btn" title="新增終端 (Ctrl+Alt+N)">新增終端</button>
+          <button id="new-failsafe-btn" class="drawer-secondary-btn" title="新增安全模式 (/bin/sh) 終端">安全模式</button>
         </div>
       </div>
     </aside>
@@ -102,24 +102,24 @@
 
       <!-- Search Bar -->
       <div id="search-bar" class="search-bar hidden" role="search">
-        <input id="search-input" type="text" placeholder="Find in terminal..." autocomplete="off" spellcheck="false" />
-        <button id="search-case-btn" class="search-opt-btn" title="Match Case">Aa</button>
-        <button id="search-regex-btn" class="search-opt-btn" title="Regular Expression">.*</button>
-        <button id="search-prev-btn" class="search-nav-btn" title="Previous match (Shift+Enter)">↑</button>
-        <button id="search-next-btn" class="search-nav-btn" title="Next match (Enter)">↓</button>
-        <button id="search-close-btn" class="search-nav-btn" title="Close (Esc)">✕</button>
+        <input id="search-input" type="text" placeholder="在終端機中搜尋..." autocomplete="off" spellcheck="false" />
+        <button id="search-case-btn" class="search-opt-btn" title="區分大小寫">Aa</button>
+        <button id="search-regex-btn" class="search-opt-btn" title="正規表達式">.*</button>
+        <button id="search-prev-btn" class="search-nav-btn" title="上一個符合項目 (Shift+Enter)">↑</button>
+        <button id="search-next-btn" class="search-nav-btn" title="下一個符合項目 (Enter)">↓</button>
+        <button id="search-close-btn" class="search-nav-btn" title="關閉 (Esc)">✕</button>
       </div>
 
       <!-- Terminal Viewport -->
       <div id="terminal-container" class="terminal-container">
         <div id="bell-flash" class="bell-flash"></div>
-        <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" title="Scroll to bottom (Shift+End)" aria-label="Scroll to bottom">↓ Bottom</button>
+        <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" title="捲動到底部 (Shift+End)" aria-label="捲動到底部">↓ 回到底部</button>
       </div>
 
       <!-- Fixed Bottom Input Box (stays pinned while scrolling terminal output) -->
       <div id="prompt-bar" class="prompt-bar">
-        <textarea id="prompt-input" rows="1" placeholder="Type command or prompt... (Enter to send, Shift+Enter newline)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
-        <button id="prompt-send-btn" class="prompt-send-btn" type="button" title="Send (Enter)" aria-label="Send input">⏎</button>
+        <textarea id="prompt-input" rows="1" placeholder="輸入指令或 Prompt...（Enter 送出，Shift+Enter 換行）" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <button id="prompt-send-btn" class="prompt-send-btn" type="button" title="送出 (Enter)" aria-label="送出">⏎</button>
       </div>
 
       <!-- Termux Extra Keys Bar -->
@@ -134,20 +134,27 @@
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 id="settings-title">z-term Settings</h2>
-        <button id="settings-close-btn" class="icon-btn" aria-label="Close settings">✕</button>
+        <h2 id="settings-title">z-term 設定</h2>
+        <button id="settings-close-btn" class="icon-btn" aria-label="關閉設定">✕</button>
       </div>
       <div class="modal-body">
         <div class="setting-row">
-          <label for="setting-theme">Color Theme</label>
+          <label id="label-setting-language" for="setting-language">介面語言</label>
+          <select id="setting-language">
+            <option value="zh-TW">繁體中文</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label id="label-setting-theme" for="setting-theme">配色主題</label>
           <select id="setting-theme"></select>
         </div>
         <div class="setting-row">
-          <label for="setting-font-size">Font Size (<span id="setting-font-size-val">14</span>px)</label>
+          <label id="label-setting-font-size" for="setting-font-size"><span id="label-font-size-text">字體大小</span> (<span id="setting-font-size-val">14</span>px)</label>
           <input id="setting-font-size" type="range" min="10" max="28" step="1" />
         </div>
         <div class="setting-row">
-          <label for="setting-font-family">Font Family</label>
+          <label id="label-setting-font-family" for="setting-font-family">等寬字型</label>
           <select id="setting-font-family">
             <option value='"JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", ui-monospace, monospace'>JetBrains / System Mono</option>
             <option value='"Fira Code", "DejaVu Sans Mono", ui-monospace, monospace'>Fira Code / Mono</option>
@@ -156,43 +163,43 @@
           </select>
         </div>
         <div class="setting-row">
-          <label for="setting-cursor-style">Cursor Style</label>
+          <label id="label-setting-cursor-style" for="setting-cursor-style">游標樣式</label>
           <select id="setting-cursor-style">
-            <option value="block">Block</option>
-            <option value="underline">Underline</option>
-            <option value="bar">Bar</option>
+            <option value="block">方塊</option>
+            <option value="underline">底線</option>
+            <option value="bar">直線</option>
           </select>
         </div>
         <div class="setting-row">
-          <label for="setting-cursor-blink">Cursor Blink</label>
+          <label id="label-setting-cursor-blink" for="setting-cursor-blink">游標閃爍</label>
           <input id="setting-cursor-blink" type="checkbox" />
         </div>
         <div class="setting-row">
-          <label for="setting-extra-keys">Extra Keys Layout</label>
+          <label id="label-setting-extra-keys" for="setting-extra-keys">輔助鍵盤配置</label>
           <select id="setting-extra-keys">
-            <option value="default">Termux Default (2 rows)</option>
-            <option value="coding">Coding / Vim (2 rows)</option>
-            <option value="compact">Compact (1 row)</option>
-            <option value="hidden">Hidden</option>
+            <option value="default">Termux 預設（2 列）</option>
+            <option value="coding">程式開發 / Vim（2 列）</option>
+            <option value="compact">精簡（1 列）</option>
+            <option value="hidden">隱藏</option>
           </select>
         </div>
         <div class="setting-row">
-          <label for="setting-bell">Terminal Bell</label>
+          <label id="label-setting-bell" for="setting-bell">終端響鈴</label>
           <select id="setting-bell">
-            <option value="visual">Visual Flash</option>
-            <option value="off">Off</option>
+            <option value="visual">畫面閃爍</option>
+            <option value="off">關閉</option>
           </select>
         </div>
         <div class="setting-row">
-          <label for="setting-prompt-bar">Fixed Input Box (Pinned Bottom)</label>
+          <label id="label-setting-prompt-bar" for="setting-prompt-bar">固定底部輸入框</label>
           <input id="setting-prompt-bar" type="checkbox" />
         </div>
         <div class="setting-row">
-          <label for="setting-minimal-bar">Pure Termux Mode (Hide Top Bar)</label>
+          <label id="label-setting-minimal-bar" for="setting-minimal-bar">純淨 Termux 模式（隱藏頂部列）</label>
           <input id="setting-minimal-bar" type="checkbox" />
         </div>
-        <div class="setting-hint">
-          Shortcuts: <code>Ctrl+Alt+N</code> New Session · <code>Ctrl+Alt+←/→</code> Switch Session · <code>Ctrl+Shift+F</code> Search · Swipe from left edge to open drawer.
+        <div id="settings-hint" class="setting-hint">
+          快捷鍵：<code>Ctrl+Alt+N</code> 新增終端 · <code>Ctrl+Alt+←/→</code> 切換終端 · <code>Ctrl+Shift+F</code> 搜尋 · 從螢幕左緣向右滑可開啟側欄。
         </div>
       </div>
     </div>
@@ -202,14 +209,14 @@
   <div id="rename-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="rename-title">
     <div class="modal-card modal-card-sm">
       <div class="modal-header">
-        <h2 id="rename-title">Rename Session</h2>
-        <button id="rename-close-btn" class="icon-btn" aria-label="Cancel rename">✕</button>
+        <h2 id="rename-title">重新命名工作階段</h2>
+        <button id="rename-close-btn" class="icon-btn" aria-label="取消">✕</button>
       </div>
       <form id="rename-form" class="modal-body">
-        <input id="rename-input" type="text" maxlength="48" placeholder="Session name" required />
+        <input id="rename-input" type="text" maxlength="48" placeholder="工作階段名稱" required />
         <div class="modal-actions">
-          <button type="button" id="rename-cancel-btn" class="btn-ghost">Cancel</button>
-          <button type="submit" class="btn-primary">Save</button>
+          <button type="button" id="rename-cancel-btn" class="btn-ghost">取消</button>
+          <button type="submit" id="rename-save-btn" class="btn-primary">儲存</button>
         </div>
       </form>
     </div>
@@ -219,18 +226,18 @@
   <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <div class="modal-card modal-card-sm">
       <div class="modal-header">
-        <h2 id="auth-title">Authentication Required</h2>
+        <h2 id="auth-title">需要驗證</h2>
       </div>
       <form id="auth-form" class="modal-body">
-        <p class="auth-desc">Enter the <code>ZTERM_TOKEN</code> configured for this server.</p>
-        <input id="auth-token-input" type="password" placeholder="Access token" required autocomplete="off" />
+        <p id="auth-desc" class="auth-desc">請輸入伺服器設定的 <code>ZTERM_TOKEN</code>。</p>
+        <input id="auth-token-input" type="password" placeholder="存取權杖" required autocomplete="off" />
         <label class="auth-remember">
           <input id="auth-remember-input" type="checkbox" checked />
-          <span>Remember token on this browser</span>
+          <span id="auth-remember-label">在此瀏覽器記住權杖</span>
         </label>
-        <div id="auth-error" class="auth-error hidden">Invalid token. Please try again.</div>
+        <div id="auth-error" class="auth-error hidden">權杖無效，請再試一次。</div>
         <div class="modal-actions">
-          <button type="submit" class="btn-primary">Unlock</button>
+          <button type="submit" id="auth-submit-btn" class="btn-primary">解鎖</button>
         </div>
       </form>
     </div>

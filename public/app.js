@@ -5,11 +5,13 @@ import { WebLinksAddon } from '/vendor/xterm/addon-web-links.mjs';
 import { Unicode11Addon } from '/vendor/xterm/addon-unicode11.mjs';
 import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
+import { getTranslator } from './i18n.js';
 
 const SETTINGS_STORAGE_KEY = 'zterm:settings';
 const TOKEN_STORAGE_KEY = 'zterm:token';
 
 const DEFAULT_SETTINGS = {
+  language: 'zh-TW',
   theme: 'termux',
   fontSize: 14,
   fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", ui-monospace, monospace',
@@ -87,6 +89,7 @@ class ZTermApp {
       activeProcessBadge: document.getElementById('active-process-badge'),
       newSessionBtn: document.getElementById('new-session-btn'),
       newFailsafeBtn: document.getElementById('new-failsafe-btn'),
+      drawerSectionLabel: document.getElementById('drawer-section-label'),
       drawerKeyboardBtn: document.getElementById('drawer-keyboard-btn'),
       drawerSettingsBtn: document.getElementById('drawer-settings-btn'),
       extraKeysToggleBtn: document.getElementById('extra-keys-toggle-btn'),
@@ -112,7 +115,9 @@ class ZTermApp {
       fontIncBtn: document.getElementById('font-inc-btn'),
       settingsBtn: document.getElementById('settings-btn'),
       settingsModal: document.getElementById('settings-modal'),
+      settingsTitle: document.getElementById('settings-title'),
       settingsCloseBtn: document.getElementById('settings-close-btn'),
+      settingLanguage: document.getElementById('setting-language'),
       settingTheme: document.getElementById('setting-theme'),
       settingFontSize: document.getElementById('setting-font-size'),
       settingFontSizeVal: document.getElementById('setting-font-size-val'),
@@ -136,9 +141,14 @@ class ZTermApp {
     };
   }
 
+  t() {
+    return getTranslator(this.settings.language);
+  }
+
   async init() {
     this.populateThemeSelect();
     this.syncSettingsUI();
+    this.applyLanguage();
     this.applyTheme();
     this.applyLayoutSettings();
     this.renderExtraKeys();
@@ -148,6 +158,99 @@ class ZTermApp {
     if (authorized) {
       this.connectEventsSocket();
     }
+  }
+
+  applyLanguage() {
+    const tr = this.t();
+    document.documentElement.lang = this.settings.language === 'en' ? 'en' : 'zh-Hant';
+    this.el.drawerCloseBtn.title = tr.drawerCloseTitle;
+    this.el.drawerToggleBtn.title = tr.drawerOpenTitle;
+    this.el.floatingDrawerBtn.title = tr.drawerOpenTitle;
+    this.el.activeSessionPill.title = tr.sessionPillTitle;
+    this.el.drawerSectionLabel.textContent = tr.sessionsSection;
+    this.el.drawerKeyboardBtn.textContent = tr.keyboardBtn;
+    this.el.drawerSettingsBtn.textContent = tr.settingsBtn;
+    this.el.newSessionBtn.textContent = tr.newSessionBtn;
+    this.el.newFailsafeBtn.textContent = tr.failsafeBtn;
+
+    this.el.searchToggleBtn.title = tr.searchToggleTitle;
+    this.el.pasteBtn.title = tr.pasteTitle;
+    this.el.fontDecBtn.title = tr.fontDecTitle;
+    this.el.fontIncBtn.title = tr.fontIncTitle;
+    this.el.promptToggleBtn.title = tr.promptToggleTitle;
+    this.el.extraKeysToggleBtn.title = tr.extraKeysToggleTitle;
+    this.el.settingsBtn.title = tr.settingsBtn;
+
+    this.el.searchInput.placeholder = tr.searchPlaceholder;
+    this.el.searchCaseBtn.title = tr.searchCaseTitle;
+    this.el.searchRegexBtn.title = tr.searchRegexTitle;
+    this.el.searchPrevBtn.title = tr.searchPrevTitle;
+    this.el.searchNextBtn.title = tr.searchNextTitle;
+    this.el.searchCloseBtn.title = tr.closeTitle;
+
+    this.el.scrollBottomBtn.textContent = tr.scrollBottom;
+    this.el.scrollBottomBtn.title = tr.scrollBottomTitle;
+    this.el.promptInput.placeholder = tr.promptPlaceholder;
+    this.el.promptSendBtn.title = tr.sendTitle;
+
+    this.el.settingsTitle.textContent = tr.settingsTitle;
+    const setText = (id, text) => {
+      const node = document.getElementById(id);
+      if (node) node.textContent = text;
+    };
+    setText('label-setting-language', tr.settingLanguage);
+    setText('label-setting-theme', tr.settingTheme);
+    setText('label-font-size-text', tr.settingFontSize);
+    setText('label-setting-font-family', tr.settingFontFamily);
+    setText('label-setting-cursor-style', tr.settingCursorStyle);
+    setText('label-setting-cursor-blink', tr.settingCursorBlink);
+    setText('label-setting-extra-keys', tr.settingExtraKeys);
+    setText('label-setting-bell', tr.settingBell);
+    setText('label-setting-prompt-bar', tr.settingPromptBar);
+    setText('label-setting-minimal-bar', tr.settingMinimalBar);
+
+    const hintEl = document.getElementById('settings-hint');
+    if (hintEl) hintEl.innerHTML = tr.settingsHint;
+
+    const cursorOpts = this.el.settingCursorStyle.options;
+    if (cursorOpts.length >= 3) {
+      cursorOpts[0].textContent = tr.cursorBlock;
+      cursorOpts[1].textContent = tr.cursorUnderline;
+      cursorOpts[2].textContent = tr.cursorBar;
+    }
+
+    const layoutOpts = this.el.settingExtraKeys.options;
+    if (layoutOpts.length >= 4) {
+      layoutOpts[0].textContent = tr.layoutDefault;
+      layoutOpts[1].textContent = tr.layoutCoding;
+      layoutOpts[2].textContent = tr.layoutCompact;
+      layoutOpts[3].textContent = tr.layoutHidden;
+    }
+
+    const bellOpts = this.el.settingBell.options;
+    if (bellOpts.length >= 2) {
+      bellOpts[0].textContent = tr.bellVisual;
+      bellOpts[1].textContent = tr.bellOff;
+    }
+
+    setText('rename-title', tr.renameTitle);
+    this.el.renameInput.placeholder = tr.renamePlaceholder;
+    this.el.renameCancelBtn.textContent = tr.cancelBtn;
+    setText('rename-save-btn', tr.saveBtn);
+
+    setText('auth-title', tr.authTitle);
+    const authDesc = document.getElementById('auth-desc');
+    if (authDesc) authDesc.innerHTML = tr.authDesc;
+    this.el.authTokenInput.placeholder = tr.authPlaceholder;
+    setText('auth-remember-label', tr.authRemember);
+    this.el.authError.textContent = tr.authError;
+    setText('auth-submit-btn', tr.authUnlock);
+
+    this.el.connectionStatus.textContent = this.el.connectionStatus.classList.contains('offline')
+      ? tr.reconnecting
+      : tr.connected;
+    this.renderSessionList();
+    this.updateActiveHeader();
   }
 
   populateThemeSelect() {
@@ -161,6 +264,7 @@ class ZTermApp {
   }
 
   syncSettingsUI() {
+    this.el.settingLanguage.value = this.settings.language === 'en' ? 'en' : 'zh-TW';
     this.el.settingTheme.value = THEMES[this.settings.theme] ? this.settings.theme : 'termux';
     this.el.settingFontSize.value = String(this.settings.fontSize);
     this.el.settingFontSizeVal.textContent = String(this.settings.fontSize);
@@ -260,7 +364,7 @@ class ZTermApp {
     this.eventsWs = ws;
 
     ws.addEventListener('open', () => {
-      this.el.connectionStatus.textContent = 'Connected';
+      this.el.connectionStatus.textContent = this.t().connected;
       this.el.connectionStatus.classList.remove('offline');
     });
 
@@ -276,7 +380,7 @@ class ZTermApp {
     });
 
     ws.addEventListener('close', () => {
-      this.el.connectionStatus.textContent = 'Reconnecting...';
+      this.el.connectionStatus.textContent = this.t().reconnecting;
       this.el.connectionStatus.classList.add('offline');
       clearTimeout(this.eventsReconnectTimer);
       this.eventsReconnectTimer = setTimeout(() => {
@@ -301,7 +405,7 @@ class ZTermApp {
       this.switchSession(nextSessions[0].id);
     } else if (nextSessions.length === 0) {
       this.activeSessionId = null;
-      this.el.activeSessionLabel.textContent = 'No sessions';
+      this.el.activeSessionLabel.textContent = this.t().noSessions;
       this.el.activeProcessBadge.textContent = '-';
     }
 
@@ -329,11 +433,11 @@ class ZTermApp {
       this.switchSession(session.id);
       this.closeDrawer();
       if (!silent) {
-        this.showToast(`${session.name} created`);
+        this.showToast(this.t().toastCreated(session.name));
       }
     } catch (err) {
       if (err.message !== 'Unauthorized') {
-        this.showToast('Failed to create session');
+        this.showToast(this.t().toastCreateFailed);
       }
     }
   }
@@ -356,7 +460,7 @@ class ZTermApp {
       this.renderSessionList();
       this.updateActiveHeader();
     } catch {
-      this.showToast('Failed to close session');
+      this.showToast(this.t().toastCloseFailed);
     }
   }
 
@@ -372,9 +476,9 @@ class ZTermApp {
       if (idx !== -1) this.sessions[idx] = session;
       this.renderSessionList();
       this.updateActiveHeader();
-      this.showToast(`Renamed to ${session.name}`);
+      this.showToast(this.t().toastRenamed(session.name));
     } catch {
-      this.showToast('Failed to rename session');
+      this.showToast(this.t().toastRenameFailed);
     }
   }
 
@@ -455,7 +559,7 @@ class ZTermApp {
       if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
         const sel = term.getSelection();
         if (sel) {
-          navigator.clipboard?.writeText(sel).then(() => this.showToast('Copied'));
+          navigator.clipboard?.writeText(sel).then(() => this.showToast(this.t().toastCopied));
         }
         return false;
       }
@@ -599,7 +703,7 @@ class ZTermApp {
       } else if (msg.type === 'output' && typeof msg.data === 'string') {
         rt.term.write(msg.data);
       } else if (msg.type === 'exit') {
-        this.showToast(`Session exited (code ${msg.exitCode})`);
+        this.showToast(this.t().toastExited(msg.exitCode));
       }
     });
 
@@ -668,7 +772,7 @@ class ZTermApp {
     const active = this.sessions.find((s) => s.id === this.activeSessionId);
     if (!active) return;
     this.el.activeSessionLabel.textContent = active.name;
-    this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || 'sh') : 'exited';
+    this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || this.t().shellFallback) : this.t().exited;
     const rt = this.runtimes.get(active.id);
     document.title = rt?.title ? `${rt.title} — z-term` : `${active.name} — z-term`;
   }
@@ -691,8 +795,8 @@ class ZTermApp {
       const metaEl = document.createElement('div');
       metaEl.className = 'session-item-meta';
       metaEl.textContent = session.alive
-        ? `${session.processTitle || 'shell'} · ${session.cols}x${session.rows}`
-        : `exited (${session.exitCode ?? 0})`;
+        ? `${session.processTitle || this.t().shellFallback} · ${session.cols}x${session.rows}`
+        : `${this.t().exited} (${session.exitCode ?? 0})`;
 
       info.appendChild(nameEl);
       info.appendChild(metaEl);
@@ -702,7 +806,7 @@ class ZTermApp {
 
       const renameBtn = document.createElement('button');
       renameBtn.className = 'session-item-btn';
-      renameBtn.title = 'Rename session';
+      renameBtn.title = this.t().renameActionTitle;
       renameBtn.textContent = '✎';
       renameBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -711,7 +815,7 @@ class ZTermApp {
 
       const closeBtn = document.createElement('button');
       closeBtn.className = 'session-item-btn danger';
-      closeBtn.title = 'Close session';
+      closeBtn.title = this.t().closeActionTitle;
       closeBtn.textContent = '✕';
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -796,7 +900,7 @@ class ZTermApp {
               longPressTriggered = true;
               this.modifiers[keyDef.modifier] = 'locked';
               this.updateModifierButtons();
-              this.showToast(`${keyDef.label} locked`);
+              this.showToast(this.t().toastLocked(keyDef.label));
             }, 420);
             return;
           }
@@ -848,7 +952,7 @@ class ZTermApp {
     } else if (current === 'armed') {
       this.modifiers[mod] = isDoubleTap ? 'locked' : 'off';
       if (this.modifiers[mod] === 'locked') {
-        this.showToast(`${mod.toUpperCase()} locked`);
+        this.showToast(this.t().toastLocked(mod.toUpperCase()));
       }
     } else {
       this.modifiers[mod] = 'armed';
@@ -922,7 +1026,7 @@ class ZTermApp {
     saveSettings(this.settings);
     this.syncSettingsUI();
     this.applyTheme();
-    this.showToast(`Font size: ${next}px`);
+    this.showToast(this.t().toastFontSize(next));
   }
 
   async pasteToActive() {
@@ -935,7 +1039,7 @@ class ZTermApp {
         rt.term.focus();
       }
     } catch {
-      this.showToast('Clipboard access blocked by browser');
+      this.showToast(this.t().toastClipboardBlocked);
     }
   }
 
@@ -1320,6 +1424,10 @@ class ZTermApp {
       if (relayout) this.applyLayoutSettings();
     };
 
+    this.el.settingLanguage.addEventListener('change', (e) => {
+      updateSetting('language', e.target.value);
+      this.applyLanguage();
+    });
     this.el.settingTheme.addEventListener('change', (e) => updateSetting('theme', e.target.value));
     this.el.settingFontSize.addEventListener('input', (e) => {
       const val = Number.parseInt(e.target.value, 10);
