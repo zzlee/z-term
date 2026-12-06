@@ -2,7 +2,15 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
@@ -107,10 +115,41 @@ function buildUploadFilename(rawName, mimeType) {
   return `${stamp}-${rand}-${finalName}`;
 }
 
+const DEFAULT_UPLOAD_TTL_HOURS = 24;
+const UPLOAD_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Remove uploaded files older than maxAgeMs from uploadDir.
+ */
+export function cleanupOldUploads(uploadDir, maxAgeMs = DEFAULT_UPLOAD_TTL_HOURS * 60 * 60 * 1000, nowMs = Date.now()) {
+  if (!uploadDir || !existsSync(uploadDir)) {
+    return { deleted: 0, kept: 0 };
+  }
+
+  let deleted = 0;
+  let kept = 0;
+  for (const entry of readdirSync(uploadDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const filePath = path.join(uploadDir, entry.name);
+    try {
+      const st = statSync(filePath);
+      if (nowMs - st.mtimeMs > maxAgeMs) {
+        unlinkSync(filePath);
+        deleted += 1;
+      } else {
+        kept += 1;
+      }
+    } catch {
+      // Ignore files removed concurrently
+    }
+  }
+  return { deleted, kept };
+}
+
 /**
  * Create the Express + WebSocket server instance for z-term.
  */
-export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatus, uploadDir } = {}) {
+export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatus, uploadDir, uploadTtlMs } = {}) {
   const app = express();
   const server = http.createServer(app);
   const manager = new SessionManager({ defaultCwd, tmux, tmuxPrefix, tmuxStatus });
@@ -118,6 +157,15 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
   const resolvedUploadDir = uploadDir || process.env.ZTERM_UPLOAD_DIR || path.join(os.tmpdir(), 'zterm-uploads');
   const maxUploadMb = Math.max(1, Number.parseInt(process.env.ZTERM_MAX_UPLOAD_MB || '25', 10) || 25);
   const maxUploadBytes = maxUploadMb * 1024 * 1024;
+  const ttlHours = Number.parseFloat(process.env.ZTERM_UPLOAD_TTL_HOURS || String(DEFAULT_UPLOAD_TTL_HOURS));
+  const resolvedUploadTtlMs =
+    uploadTtlMs ?? (Number.isFinite(ttlHours) && ttlHours > 0 ? ttlHours * 60 * 60 * 1000 : DEFAULT_UPLOAD_TTL_HOURS * 60 * 60 * 1000);
+
+  cleanupOldUploads(resolvedUploadDir, resolvedUploadTtlMs);
+  const uploadCleanupInterval = setInterval(() => {
+    cleanupOldUploads(resolvedUploadDir, resolvedUploadTtlMs);
+  }, UPLOAD_CLEANUP_INTERVAL_MS);
+  uploadCleanupInterval.unref();
 
   app.use(express.json({ limit: '64kb' }));
 
@@ -385,6 +433,7 @@ export function createAppServer({ defaultCwd, token, tmux, tmuxPrefix, tmuxStatu
 
   const closeAll = ({ preserveTmux = true } = {}) => {
     clearInterval(processPollInterval);
+    clearInterval(uploadCleanupInterval);
     if (preserveTmux) {
       manager.detachAll();
     } else {

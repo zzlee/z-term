@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
-import { createAppServer } from '../server.js';
+import { cleanupOldUploads, createAppServer } from '../server.js';
 
 async function startTestServer(options = {}) {
   const ctx = createAppServer({ tmux: false, ...options });
@@ -339,4 +339,25 @@ test('POST /api/upload stores binary images/media safely inside uploadDir', asyn
     body: Buffer.alloc(0),
   });
   assert.equal(emptyRes.status, 400);
+});
+
+test('cleanupOldUploads removes files older than 24 hours and preserves recent files', async (t) => {
+  const uploadDir = mkdtempSync(path.join(os.tmpdir(), 'zterm-ttl-test-'));
+  t.after(() => rmSync(uploadDir, { recursive: true, force: true }));
+
+  const oldFile = path.join(uploadDir, 'old.png');
+  const freshFile = path.join(uploadDir, 'fresh.png');
+  writeFileSync(oldFile, 'old');
+  writeFileSync(freshFile, 'fresh');
+
+  const now = Date.now();
+  const twentyFiveHoursAgo = new Date(now - 25 * 60 * 60 * 1000);
+  const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
+  utimesSync(oldFile, twentyFiveHoursAgo, twentyFiveHoursAgo);
+  utimesSync(freshFile, twoHoursAgo, twoHoursAgo);
+
+  const summary = cleanupOldUploads(uploadDir, 24 * 60 * 60 * 1000, now);
+  assert.deepEqual(summary, { deleted: 1, kept: 1 });
+  assert.equal(existsSync(oldFile), false);
+  assert.equal(existsSync(freshFile), true);
 });
