@@ -78,17 +78,63 @@ class ScrollbackModes {
   }
 }
 
-export function appendScrollback(session, text, limit) {
-  session.scrollback += text;
-  const overflow = Math.max(0, session.scrollback.length - limit);
-  if (overflow) {
-    session.scrollbackModes ??= new ScrollbackModes();
-    session.scrollbackModes.consume(session.scrollback.slice(0, overflow));
-    session.scrollback = session.scrollback.slice(overflow);
+// Store UTF-16 code units so lengths and offsets match the existing replay seq.
+// Appending copies only new output, not the full retained history. Grow on demand.
+export class ScrollbackBuffer {
+  constructor(limit) {
+    this.limit = limit;
+    this.storage = Buffer.alloc(0);
+    this.start = 0;
+    this.length = 0;
+    this.modes = null;
   }
-  return overflow;
-}
 
-export function scrollbackPrefix(session) {
-  return session.scrollbackModes?.replayPrefix() ?? '';
+  append(text) {
+    const overflow = Math.max(0, this.length + text.length - this.limit);
+    if (overflow) {
+      this.modes ??= new ScrollbackModes();
+      const evicted = Math.min(overflow, this.length);
+      if (evicted) {
+        this.modes.consume(this._read(evicted));
+        this.start = (this.start + evicted * 2) % this.storage.length;
+        this.length -= evicted;
+      }
+      if (overflow > evicted) {
+        const skip = overflow - evicted;
+        this.modes.consume(text.slice(0, skip));
+        text = text.slice(skip);
+      }
+    }
+    if (!text.length) return overflow;
+
+    const requiredBytes = (this.length + text.length) * 2;
+    if (requiredBytes > this.storage.length) {
+      // The ring can only wrap after reaching its final capacity.
+      const storage = Buffer.allocUnsafe(Math.min(
+        this.limit * 2, Math.max(8192, this.storage.length * 2, requiredBytes),
+      ));
+      this.storage.copy(storage, 0, 0, this.length * 2);
+      this.storage = storage;
+    }
+    const end = (this.start + this.length * 2) % this.storage.length;
+    const head = Math.min(text.length, (this.storage.length - end) / 2);
+    this.storage.write(text.slice(0, head), end, head * 2, 'utf16le');
+    if (head < text.length) this.storage.write(text.slice(head), 0, (text.length - head) * 2, 'utf16le');
+    this.length += text.length;
+    return overflow;
+  }
+
+  _read(length) {
+    const end = this.start + length * 2;
+    const head = this.storage.toString('utf16le', this.start, end);
+    return end <= this.storage.length ? head : head + this.storage.toString('utf16le', 0, end - this.storage.length);
+  }
+
+  snapshot() {
+    return this._read(this.length);
+  }
+
+  get prefix() {
+    return this.modes?.replayPrefix() ?? '';
+  }
 }

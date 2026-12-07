@@ -4,12 +4,14 @@ A Termux-inspired WebUI terminal emulator backed by real interactive PTY session
 
 ## Features
 
-- **Web-Native PTY Persistence (`z-termd`)**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, and interactive shells. New sessions run directly in the standalone `z-termd` PTY daemon (`~/.local/state/z-term/daemon.sock`) with a 512 KB byte-indexed scrollback ring buffer (`seq` / `scrollbackStartSeq` delta replay), keeping `xterm.js` in its native `normal` buffer for smooth touch inertia scrolling and left-drag mouse selection even across `z-term` server restarts (existing legacy `zterm-*` `tmux` sessions are still discovered; opt into `z-termd` disablement with `ZTERM_DAEMON=0` or legacy `tmux` creation with `ZTERM_TMUX=1`).
+- **Web-Native PTY Persistence (`z-termd`)**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, and interactive shells. New sessions run directly in the standalone `z-termd` PTY daemon (`~/.local/state/z-term/daemon.sock`) with a scrollback ring capped at 524,288 UTF-16 code units (`seq` / `scrollbackStartSeq` delta replay), keeping `xterm.js` in its native `normal` buffer for smooth touch inertia scrolling and left-drag mouse selection even across `z-term` server restarts (existing legacy `zterm-*` `tmux` sessions are still discovered; opt into `z-termd` disablement with `ZTERM_DAEMON=0` or legacy `tmux` creation with `ZTERM_TMUX=1`).
 - **Termux Left Navigation Drawer**: Slide-out drawer (or swipe from left edge on touch devices) to view, switch, rename, close, or spawn new `Session` and `Failsafe` (`/bin/sh`) terminals.
 - **Termux Extra Keys Bar**: Iconic 2-row virtual key bar (`ESC`, `/`, `-`, `HOME`, `↑`, `END`, `PGUP`, `TAB`, `CTRL`, `ALT`, `←`, `↓`, `→`, `PGDN`) with sticky single-tap (`armed`) and double-tap / long-press (`locked`) `CTRL` and `ALT` modifiers, plus `Coding / Vim` and `Compact` layouts.
 - **Themes & Customization**: Termux Default (OLED black), Dracula, Tokyo Night, Gruvbox Dark, Nord, and Solarized Dark, plus font size, font family, cursor style/blink, visual bell, and Pure Termux Mode (hides the top bar).
 - **Terminal Search, Scroll & Clipboard**: In-terminal find (`Ctrl+Shift+F`) with case/regex toggles, visible scrollbar + touch-drag scrolling (including alternate-screen TUIs like `less`, `vim`, `htop`, `tmux`), `Shift+PageUp`/`PageDown`/`Home`/`End`, floating `↓ Bottom` pill, clickable URLs, copy (`Ctrl+Shift+C`), and paste (`Ctrl+Shift+V`).
 - **Self-Contained Assets**: All `xterm.js` scripts and CSS are served locally from `node_modules`—no external CDN required.
+
+The browser keeps up to 20,000 scrollback lines per terminal. Large replays are parsed in chunks so xterm can yield to input and rendering. Resizing waits for the viewport to settle before reflowing history, and scrolling with text selected does not rebuild the clipboard text until copy is requested.
 
 ## Quick Start
 

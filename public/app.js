@@ -7,6 +7,7 @@ import { WebglAddon } from '/vendor/xterm/addon-webgl.mjs';
 import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
+import { applyTerminalOutput } from './terminal-output.js';
 import {
   DEFAULT_SHORTCUTS, MODIFIER_COMBINATIONS, findShortcut, formatShortcut, shortcutFromEvent,
 } from './shortcuts.js';
@@ -76,6 +77,9 @@ class ZTermApp {
     this.activeSessionId = null;
     this.runtimes = new Map();
     this.webglUnavailable = false;
+    this.terminalFrame = null;
+    this.fitPending = false;
+    this.selectionUIPending = false;
     this.eventsWs = null;
     this.eventsReconnectTimer = null;
     this.toastTimer = null;
@@ -233,6 +237,7 @@ class ZTermApp {
     this.el.textSelectBtn.title = tr.textSelectTitle;
     this.el.selectModeBannerText.textContent = tr.selectModeBanner;
     this.el.selectModeExitBtn.textContent = tr.selectModeDone;
+    this.el.selCopyBtn.textContent = tr.selCopyBtn;
     this.el.selLineBtn.textContent = tr.selLineBtn;
     this.el.selAllBtn.textContent = tr.selAllBtn;
     this.el.exitedRestartBtn.textContent = tr.exitedRestartBtn;
@@ -348,8 +353,8 @@ class ZTermApp {
       rt.term.options.fontFamily = this.settings.fontFamily;
       rt.term.options.cursorStyle = this.settings.cursorStyle;
       rt.term.options.cursorBlink = this.settings.cursorBlink;
-      rt.fitAddon.fit();
     }
+    this.fitActiveTerminal();
   }
 
   applyLayoutSettings() {
@@ -649,11 +654,7 @@ class ZTermApp {
       this.sendInput(rt, payload);
     });
 
-    term.onResize(({ cols, rows }) => {
-      if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
-        rt.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-      }
-    });
+    term.onResize(() => this.sendTerminalSize(rt));
 
     term.onBell(() => {
       if (this.settings.bell === 'visual') {
@@ -670,16 +671,11 @@ class ZTermApp {
     });
 
     term.onScroll(() => {
-      if (rt.id === this.activeSessionId) {
-        this.updateScrollBottomButton(rt);
-        this.updateSelectionUI(rt);
-      }
+      if (rt.id === this.activeSessionId) this.scheduleTerminalFrame({ selection: true });
     });
 
     term.onWriteParsed(() => {
-      if (rt.id === this.activeSessionId) {
-        this.updateScrollBottomButton(rt);
-      }
+      if (rt.id === this.activeSessionId) this.scheduleTerminalFrame();
     });
 
     this.bindTouchScroll(rt);
@@ -708,7 +704,7 @@ class ZTermApp {
       if (!term.hasSelection() && !this.draggingSelection) {
         this.showTouchSelectionUI = false;
       }
-      this.updateSelectionUI(rt);
+      this.scheduleTerminalFrame({ selection: true });
     });
 
     this.runtimes.set(sessionId, rt);
@@ -728,57 +724,26 @@ class ZTermApp {
 
     const ws = new WebSocket(this.wsUrl(`/ws/term/${encodeURIComponent(rt.id)}`));
     rt.ws = ws;
+    rt.lastSentSize = null;
 
     ws.addEventListener('open', () => {
-      if (rt.id === this.activeSessionId) {
+      if (!rt.disposed && rt.ws === ws && rt.id === this.activeSessionId) {
+        // Fit before initial history is parsed, avoiding a reflow of that history.
         rt.fitAddon.fit();
-        ws.send(JSON.stringify({
-          type: 'resize',
-          cols: rt.term.cols,
-          rows: rt.term.rows,
-        }));
+        this.sendTerminalSize(rt);
       }
     });
 
     ws.addEventListener('message', (ev) => {
+      if (rt.disposed || rt.ws !== ws) return;
       let msg;
       try {
         msg = JSON.parse(ev.data);
       } catch {
         return;
       }
-      if (msg.type === 'init') {
-        const hasSeq = typeof msg.seq === 'number' && typeof msg.scrollbackStartSeq === 'number';
-        const lastSeq = rt.lastSeq ?? 0;
-        if (!rt.initialized || (hasSeq && lastSeq < msg.scrollbackStartSeq)) {
-          if (msg.scrollback) {
-            rt.term.reset();
-            rt.term.write((msg.scrollbackPrefix ?? '') + msg.scrollback);
-          }
-          rt.lastSeq = hasSeq ? msg.seq : (msg.scrollback ? msg.scrollback.length : 0);
-        } else if (hasSeq) {
-          if (lastSeq < msg.seq) {
-            const delta = msg.scrollback.slice(lastSeq - msg.scrollbackStartSeq);
-            if (delta) rt.term.write(delta);
-          }
-          rt.lastSeq = msg.seq;
-        }
-        rt.initialized = true;
-        if (rt.id === this.activeSessionId) {
-          rt.fitAddon.fit();
-          ws.send(JSON.stringify({
-            type: 'resize',
-            cols: rt.term.cols,
-            rows: rt.term.rows,
-          }));
-        }
-      } else if (msg.type === 'output' && typeof msg.data === 'string') {
-        rt.term.write(msg.data);
-        if (typeof msg.seq === 'number') {
-          rt.lastSeq = msg.seq;
-        } else {
-          rt.lastSeq = (rt.lastSeq || 0) + msg.data.length;
-        }
+      if (msg.type === 'init' || msg.type === 'output') {
+        applyTerminalOutput(rt, msg);
       } else if (msg.type === 'exit') {
         const s = this.sessions.find((item) => item.id === rt.id);
         if (s) {
@@ -803,7 +768,7 @@ class ZTermApp {
     });
 
     ws.addEventListener('close', (ev) => {
-      if (rt.disposed || ev.code === 4004 || ev.code === 1000) return;
+      if (rt.disposed || rt.ws !== ws || ev.code === 4004 || ev.code === 1000) return;
       clearTimeout(rt.reconnectTimer);
       const delay = ev.code === 1012 ? 400 : 1200;
       rt.reconnectTimer = setTimeout(() => {
@@ -849,21 +814,12 @@ class ZTermApp {
 
     this.renderSessionList();
     this.updateActiveHeader();
-    this.updateScrollBottomButton(rt);
-    this.updateSelectionUI(rt);
+    this.fitActiveTerminal();
 
     requestAnimationFrame(() => {
       if (rt.disposed || this.activeSessionId !== sessionId) return;
       this.enableWebgl(rt);
-      rt.fitAddon.fit();
       rt.term.focus();
-      if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
-        rt.ws.send(JSON.stringify({
-          type: 'resize',
-          cols: rt.term.cols,
-          rows: rt.term.rows,
-        }));
-      }
     });
   }
 
@@ -1170,19 +1126,35 @@ class ZTermApp {
     if (rt) rt.term.focus();
   }
 
+  sendTerminalSize(rt) {
+    if (rt.ws?.readyState !== WebSocket.OPEN) return;
+    const { cols, rows } = rt.term;
+    if (rt.lastSentSize?.cols === cols && rt.lastSentSize.rows === rows) return;
+    rt.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+    rt.lastSentSize = { cols, rows };
+  }
+
   fitActiveTerminal() {
-    const rt = this.runtimes.get(this.activeSessionId);
-    if (!rt) return;
-    requestAnimationFrame(() => {
-      rt.fitAddon.fit();
-      this.updateSelectionUI(rt);
-      if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
-        rt.ws.send(JSON.stringify({
-          type: 'resize',
-          cols: rt.term.cols,
-          rows: rt.term.rows,
-        }));
+    this.scheduleTerminalFrame({ fit: true });
+  }
+
+  scheduleTerminalFrame({ fit = false, selection = false } = {}) {
+    this.fitPending ||= fit;
+    this.selectionUIPending ||= selection;
+    if (this.terminalFrame !== null) return;
+    this.terminalFrame = requestAnimationFrame(() => {
+      this.terminalFrame = null;
+      const fit = this.fitPending;
+      const selection = this.selectionUIPending;
+      this.fitPending = this.selectionUIPending = false;
+      const rt = this.runtimes.get(this.activeSessionId);
+      if (!rt) return;
+      if (fit) {
+        rt.fitAddon.fit();
+        this.sendTerminalSize(rt);
       }
+      this.updateScrollBottomButton(rt);
+      if (fit || selection) this.updateSelectionUI(rt);
     });
   }
 
@@ -1593,9 +1565,6 @@ class ZTermApp {
       this.el.selectionHandles.classList.add('hidden');
     }
 
-    const selText = rt.term.getSelection();
-    const tr = this.t();
-    this.el.selCopyBtn.textContent = selText.length > 0 ? `${tr.selCopyBtn} (${selText.length})` : tr.selCopyBtn;
     this.el.selectionToolbar.classList.remove('hidden');
 
     const tbRect = this.el.selectionToolbar.getBoundingClientRect();
@@ -2592,11 +2561,16 @@ class ZTermApp {
       }
     });
 
-    // Responsive fit observers (including mobile keyboard visualViewport)
-    const resizeObserver = new ResizeObserver(() => this.fitActiveTerminal());
+    // Width changes reflow xterm's history. Fit once after resize/keyboard animation settles.
+    let resizeTimer;
+    const scheduleResponsiveFit = () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => this.fitActiveTerminal(), 100);
+    };
+    const resizeObserver = new ResizeObserver(scheduleResponsiveFit);
     resizeObserver.observe(this.el.terminalContainer);
 
-    window.addEventListener('resize', () => this.fitActiveTerminal());
+    window.addEventListener('resize', scheduleResponsiveFit);
     if (window.visualViewport) {
       const syncVisualViewport = () => {
         const vv = window.visualViewport;
@@ -2605,7 +2579,6 @@ class ZTermApp {
         if (window.scrollY !== 0 || window.scrollX !== 0) {
           window.scrollTo(0, 0);
         }
-        this.fitActiveTerminal();
       };
       window.visualViewport.addEventListener('resize', syncVisualViewport);
       window.visualViewport.addEventListener('scroll', syncVisualViewport);

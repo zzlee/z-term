@@ -195,6 +195,7 @@ test('Static frontend and vendor xterm assets are served', async (t) => {
   for (const path of [
     '/',
     '/app.js',
+    '/terminal-output.js',
     '/i18n.js',
     '/styles.css',
     '/themes.js',

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
-import { appendScrollback, scrollbackPrefix } from './src/scrollback.js';
+import { ScrollbackBuffer } from './src/scrollback.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const MAX_SCROLLBACK_CHARS = 512 * 1024;
@@ -94,7 +94,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
 
   function recordOutput(session, chunk) {
     session.seq += chunk.length;
-    session.scrollbackStartSeq += appendScrollback(session, chunk, MAX_SCROLLBACK_CHARS);
+    session.scrollbackStartSeq += session.scrollback.append(chunk);
   }
 
   function spawnSessionPty(session) {
@@ -205,7 +205,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       alive: true,
       exitCode: null,
       signal: null,
-      scrollback: '',
+      scrollback: new ScrollbackBuffer(MAX_SCROLLBACK_CHARS),
       seq: 0,
       scrollbackStartSeq: 0,
       pty: null,
@@ -263,8 +263,8 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         return reply({
           ok: true,
           session: serializeSession(session),
-          scrollback: session.scrollback,
-          scrollbackPrefix: scrollbackPrefix(session),
+          scrollback: session.scrollback.snapshot(),
+          scrollbackPrefix: session.scrollback.prefix,
           seq: session.seq,
           scrollbackStartSeq: session.scrollbackStartSeq,
         });
