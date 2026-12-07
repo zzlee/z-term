@@ -1,4 +1,4 @@
-const CACHE_NAME = 'z-term-shell-v4';
+const CACHE_NAME = 'z-term-shell-v6';
 
 const APP_SHELL_URLS = [
   '/',
@@ -21,6 +21,7 @@ const APP_SHELL_URLS = [
   '/vendor/xterm/addon-search.mjs',
   '/vendor/xterm/addon-web-links.mjs',
   '/vendor/xterm/addon-unicode11.mjs',
+  '/vendor/xterm/addon-webgl.mjs',
 ];
 
 self.addEventListener('install', (event) => {

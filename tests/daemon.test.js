@@ -171,7 +171,7 @@ test('z-termd persists native PTY sessions, scrollback, and env across server re
   }
 });
 
-test('z-termd tracks monotonic seq across 512KB scrollback wrap', async () => {
+test('z-termd retains TUI input modes and monotonic seq across scrollback wrap', async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-daemon-wrap-'));
   const socketPath = path.join(tmpDir, 'daemon.sock');
   const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
@@ -193,7 +193,7 @@ test('z-termd tracks monotonic seq across 512KB scrollback wrap', async () => {
     // Generate > 600KB of output rapidly to exceed the 512KB ring buffer
     ws1.send(JSON.stringify({
       type: 'input',
-      data: `${JSON.stringify(process.execPath)} -e 'for (let i = 0; i < 9500; i++) console.log(i + ":" + "0123456789abcdef".repeat(4)); console.log("WRAP_" + "DONE_999");'\n`,
+      data: `${JSON.stringify(process.execPath)} -e 'process.stdout.write("\\x1b[?1049;1003;1006h"); for (let i = 0; i < 9500; i++) console.log(i + ":" + "0123456789abcdef".repeat(4)); console.log("WRAP_" + "DONE_999");'\n`,
     }));
     await donePromise;
     ws1.close();
@@ -204,6 +204,8 @@ test('z-termd tracks monotonic seq across 512KB scrollback wrap', async () => {
     assert.equal(init2.scrollback.length, 512 * 1024);
     assert.equal(init2.seq - init2.scrollbackStartSeq, init2.scrollback.length);
     assert.ok(init2.scrollback.includes('WRAP_DONE_999'));
+    assert.ok(!init2.scrollback.includes('\x1b[?1049;1003;1006h'));
+    assert.equal(init2.scrollbackPrefix, '\x1b[?1049;1003;1006h');
     ws2.close();
   } finally {
     if (srv) await srv.closeAll();

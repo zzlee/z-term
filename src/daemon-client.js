@@ -291,6 +291,7 @@ export class DaemonClient extends EventEmitter {
         type: 'init',
         session: { ...res.session, clientCount: set.size },
         scrollback: res.scrollback,
+        scrollbackPrefix: res.scrollbackPrefix,
         seq: res.seq,
         scrollbackStartSeq: res.scrollbackStartSeq,
       }));

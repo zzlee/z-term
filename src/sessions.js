@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import pty from 'node-pty';
+import { appendScrollback, scrollbackPrefix } from './scrollback.js';
 
 const MAX_SCROLLBACK_CHARS = 128 * 1024;
 
@@ -283,10 +284,7 @@ export class SessionManager extends EventEmitter {
   _bindPtyEvents(session, ptyProcess) {
     ptyProcess.onData((data) => {
       session.lastActivityAt = Date.now();
-      session.scrollback += data;
-      if (session.scrollback.length > MAX_SCROLLBACK_CHARS) {
-        session.scrollback = session.scrollback.slice(-MAX_SCROLLBACK_CHARS);
-      }
+      appendScrollback(session, data, MAX_SCROLLBACK_CHARS);
       this._broadcastToSession(session, { type: 'output', data });
     });
 
@@ -332,10 +330,7 @@ export class SessionManager extends EventEmitter {
       session.exitCode = code;
       session.signal = sig;
       const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - press Enter or click Restart]\x1b[0m\r\n`;
-      session.scrollback += exitMsg;
-      if (session.scrollback.length > MAX_SCROLLBACK_CHARS) {
-        session.scrollback = session.scrollback.slice(-MAX_SCROLLBACK_CHARS);
-      }
+      appendScrollback(session, exitMsg, MAX_SCROLLBACK_CHARS);
       this._broadcastToSession(session, {
         type: 'output',
         data: exitMsg,
@@ -576,6 +571,7 @@ export class SessionManager extends EventEmitter {
       type: 'init',
       session: this.serializeSession(session),
       scrollback: session.scrollback,
+      scrollbackPrefix: scrollbackPrefix(session),
     });
     this.emit('sessions-changed', this.listSessions());
     return session;
@@ -617,10 +613,7 @@ export class SessionManager extends EventEmitter {
       }
     }
     const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
-    session.scrollback += notice;
-    if (session.scrollback.length > MAX_SCROLLBACK_CHARS) {
-      session.scrollback = session.scrollback.slice(-MAX_SCROLLBACK_CHARS);
-    }
+    appendScrollback(session, notice, MAX_SCROLLBACK_CHARS);
     this._broadcastToSession(session, { type: 'output', data: notice });
     this._spawnSessionPty(session);
     const serialized = this.serializeSession(session);

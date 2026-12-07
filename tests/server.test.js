@@ -212,6 +212,7 @@ test('Static frontend and vendor xterm assets are served', async (t) => {
     '/vendor/xterm/addon-search.mjs',
     '/vendor/xterm/addon-web-links.mjs',
     '/vendor/xterm/addon-unicode11.mjs',
+    '/vendor/xterm/addon-webgl.mjs',
   ]) {
     const res = await fetch(`${srv.baseUrl}${path}`);
     assert.equal(res.status, 200, `Expected 200 for ${path}`);

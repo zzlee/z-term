@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
+import { appendScrollback, scrollbackPrefix } from './src/scrollback.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const MAX_SCROLLBACK_CHARS = 512 * 1024;
@@ -91,14 +92,9 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     broadcastEvent({ event: 'sessions', sessions: listSessions() });
   }
 
-  function appendScrollback(session, chunk) {
-    session.scrollback += chunk;
+  function recordOutput(session, chunk) {
     session.seq += chunk.length;
-    if (session.scrollback.length > MAX_SCROLLBACK_CHARS) {
-      const overflow = session.scrollback.length - MAX_SCROLLBACK_CHARS;
-      session.scrollback = session.scrollback.slice(overflow);
-      session.scrollbackStartSeq += overflow;
-    }
+    session.scrollbackStartSeq += appendScrollback(session, chunk, MAX_SCROLLBACK_CHARS);
   }
 
   function spawnSessionPty(session) {
@@ -129,7 +125,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     ptyProcess.onData((data) => {
       if (session.pty !== ptyProcess) return;
       session.lastActivityAt = Date.now();
-      appendScrollback(session, data);
+      recordOutput(session, data);
       broadcastEvent({
         event: 'output',
         sessionId: session.id,
@@ -165,7 +161,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       session.exitCode = code;
       session.signal = sig;
       const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - press Enter or click Restart]\x1b[0m\r\n`;
-      appendScrollback(session, exitMsg);
+      recordOutput(session, exitMsg);
       broadcastEvent({
         event: 'output',
         sessionId: session.id,
@@ -268,6 +264,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
           ok: true,
           session: serializeSession(session),
           scrollback: session.scrollback,
+          scrollbackPrefix: scrollbackPrefix(session),
           seq: session.seq,
           scrollbackStartSeq: session.scrollbackStartSeq,
         });
@@ -326,7 +323,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
           }
         }
         const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
-        appendScrollback(session, notice);
+        recordOutput(session, notice);
         broadcastEvent({
           event: 'output',
           sessionId: session.id,

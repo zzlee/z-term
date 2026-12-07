@@ -3,6 +3,7 @@ import { FitAddon } from '/vendor/xterm/addon-fit.mjs';
 import { SearchAddon } from '/vendor/xterm/addon-search.mjs';
 import { WebLinksAddon } from '/vendor/xterm/addon-web-links.mjs';
 import { Unicode11Addon } from '/vendor/xterm/addon-unicode11.mjs';
+import { WebglAddon } from '/vendor/xterm/addon-webgl.mjs';
 import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
@@ -74,6 +75,7 @@ class ZTermApp {
     this.sessions = [];
     this.activeSessionId = null;
     this.runtimes = new Map();
+    this.webglUnavailable = false;
     this.eventsWs = null;
     this.eventsReconnectTimer = null;
     this.toastTimer = null;
@@ -633,6 +635,7 @@ class ZTermApp {
       term,
       fitAddon,
       searchAddon,
+      webglAddon: null,
       ws: null,
       reconnectTimer: null,
       disposed: false,
@@ -746,20 +749,17 @@ class ZTermApp {
       }
       if (msg.type === 'init') {
         const hasSeq = typeof msg.seq === 'number' && typeof msg.scrollbackStartSeq === 'number';
-        if (!rt.initialized) {
+        const lastSeq = rt.lastSeq ?? 0;
+        if (!rt.initialized || (hasSeq && lastSeq < msg.scrollbackStartSeq)) {
           if (msg.scrollback) {
             rt.term.reset();
-            rt.term.write(msg.scrollback);
+            rt.term.write((msg.scrollbackPrefix ?? '') + msg.scrollback);
           }
           rt.lastSeq = hasSeq ? msg.seq : (msg.scrollback ? msg.scrollback.length : 0);
         } else if (hasSeq) {
-          const prevSeq = rt.lastSeq ?? 0;
-          if (prevSeq >= msg.scrollbackStartSeq && prevSeq < msg.seq) {
-            const delta = msg.scrollback.slice(prevSeq - msg.scrollbackStartSeq);
+          if (lastSeq < msg.seq) {
+            const delta = msg.scrollback.slice(lastSeq - msg.scrollbackStartSeq);
             if (delta) rt.term.write(delta);
-          } else if (prevSeq < msg.scrollbackStartSeq && msg.scrollback) {
-            rt.term.reset();
-            rt.term.write(msg.scrollback);
           }
           rt.lastSeq = msg.seq;
         }
@@ -835,6 +835,11 @@ class ZTermApp {
 
   switchSession(sessionId) {
     if (!sessionId) return;
+    const previous = this.runtimes.get(this.activeSessionId);
+    if (previous && previous.id !== sessionId) {
+      previous.webglAddon?.dispose();
+      previous.webglAddon = null;
+    }
     this.activeSessionId = sessionId;
     const rt = this.ensureRuntime(sessionId);
 
@@ -848,6 +853,8 @@ class ZTermApp {
     this.updateSelectionUI(rt);
 
     requestAnimationFrame(() => {
+      if (rt.disposed || this.activeSessionId !== sessionId) return;
+      this.enableWebgl(rt);
       rt.fitAddon.fit();
       rt.term.focus();
       if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
@@ -858,6 +865,24 @@ class ZTermApp {
         }));
       }
     });
+  }
+
+  enableWebgl(rt) {
+    if (this.webglUnavailable || rt.webglAddon) return;
+    let addon;
+    try {
+      addon = new WebglAddon();
+      rt.term.loadAddon(addon);
+      rt.webglAddon = addon;
+      addon.onContextLoss(() => {
+        addon.dispose();
+        rt.webglAddon = null;
+      });
+    } catch {
+      // xterm's DOM renderer remains available when WebGL cannot initialize.
+      addon?.dispose();
+      this.webglUnavailable = true;
+    }
   }
 
   cycleSession(delta) {

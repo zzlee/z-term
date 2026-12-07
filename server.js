@@ -252,6 +252,7 @@ export function createAppServer({
     '/vendor/xterm/addon-search.mjs': path.join(__dirname, 'node_modules/@xterm/addon-search/lib/addon-search.mjs'),
     '/vendor/xterm/addon-web-links.mjs': path.join(__dirname, 'node_modules/@xterm/addon-web-links/lib/addon-web-links.mjs'),
     '/vendor/xterm/addon-unicode11.mjs': path.join(__dirname, 'node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs'),
+    '/vendor/xterm/addon-webgl.mjs': path.join(__dirname, 'node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs'),
   };
 
   for (const [routePath, filePath] of Object.entries(xtermVendor)) {
