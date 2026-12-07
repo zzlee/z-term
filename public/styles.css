@@ -891,6 +891,7 @@ body {
 }
 
 .setting-row select,
+.shortcut-controls select,
 .modal-body input[type="text"],
 .modal-body input[type="password"] {
   height: 32px;
@@ -957,6 +958,10 @@ body {
 .shortcut-controls button[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.shortcut-controls select:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 .modal-actions {

@@ -6,7 +6,9 @@ import { Unicode11Addon } from '/vendor/xterm/addon-unicode11.mjs';
 import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
-import { DEFAULT_SHORTCUTS, findShortcut, formatShortcut, shortcutFromEvent } from './shortcuts.js';
+import {
+  DEFAULT_SHORTCUTS, MODIFIER_COMBINATIONS, findShortcut, formatShortcut, shortcutFromEvent,
+} from './shortcuts.js';
 
 const SETTINGS_STORAGE_KEY = 'zterm:settings';
 const TOKEN_STORAGE_KEY = 'zterm:token';
@@ -2079,6 +2081,15 @@ class ZTermApp {
       case 'newSession': this.createSession(); break;
       case 'previousSession': this.cycleSession(-1); break;
       case 'nextSession': this.cycleSession(1); break;
+      case 'sessionNumber': {
+        const index = Number(binding.at(-1)) || 10;
+        const session = this.sessions.find((s) => s.index === index);
+        if (session && session.id !== this.activeSessionId) {
+          this.switchSession(session.id);
+          this.showToast(session.name);
+        }
+        break;
+      }
       case 'copy': this.copyActiveSelection(); break;
       case 'copySelection':
         if (!rt.term.hasSelection()) return true;
@@ -2141,6 +2152,36 @@ class ZTermApp {
     this.updateExitedBanner();
   }
 
+  renderSessionNumberShortcut(controls, status, name) {
+    const tr = this.t();
+    const modifiers = document.createElement('select');
+    modifiers.setAttribute('aria-label', name);
+    for (const combination of MODIFIER_COMBINATIONS) {
+      const option = document.createElement('option');
+      option.value = combination;
+      option.textContent = `${combination} + 0–9`;
+      modifiers.append(option);
+    }
+    modifiers.value = this.settings.shortcuts.sessionNumber;
+
+    modifiers.addEventListener('change', () => {
+      const shortcuts = { ...this.settings.shortcuts, sessionNumber: modifiers.value };
+      for (let digit = 0; digit <= 9; digit++) {
+        const binding = `${modifiers.value}+Digit${digit}`;
+        const conflict = findShortcut(shortcuts, 'terminal', binding);
+        if (conflict && conflict !== 'sessionNumber') {
+          status.textContent = tr.shortcutConflict(formatShortcut(binding), tr.shortcutActions[conflict][0]);
+          modifiers.value = this.settings.shortcuts.sessionNumber;
+          return;
+        }
+      }
+      status.textContent = '';
+      this.saveShortcuts(shortcuts);
+    });
+
+    controls.append(modifiers);
+  }
+
   renderShortcutSettings() {
     const tr = this.t();
     const list = this.el.shortcutsList;
@@ -2161,6 +2202,17 @@ class ZTermApp {
         detail.textContent = description;
         const controls = document.createElement('div');
         controls.className = 'shortcut-controls';
+        const status = document.createElement('p');
+        status.className = 'shortcut-status';
+        status.setAttribute('role', 'status');
+        row.append(label, detail, controls, status);
+        list.append(row);
+
+        if (action === 'sessionNumber') {
+          this.renderSessionNumberShortcut(controls, status, name);
+          continue;
+        }
+
         const record = document.createElement('button');
         const clear = document.createElement('button');
         for (const button of [record, clear]) {
@@ -2169,9 +2221,6 @@ class ZTermApp {
         }
         clear.textContent = tr.shortcutClear;
         clear.setAttribute('aria-label', `${tr.shortcutClear}: ${name}`);
-        const status = document.createElement('p');
-        status.className = 'shortcut-status';
-        status.setAttribute('role', 'status');
         let recording = false;
 
         const updateRow = () => {
@@ -2222,8 +2271,6 @@ class ZTermApp {
 
         updateRow();
         controls.append(record, clear);
-        row.append(label, detail, controls, status);
-        list.append(row);
       }
     }
   }

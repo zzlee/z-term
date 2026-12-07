@@ -3,6 +3,7 @@ export const DEFAULT_SHORTCUTS = {
     newSession: 'Ctrl+Shift+KeyT',
     previousSession: 'Ctrl+Shift+ArrowLeft',
     nextSession: 'Ctrl+Shift+ArrowRight',
+    sessionNumber: 'Ctrl+Shift',
     copy: 'Ctrl+Shift+KeyC',
     copySelection: 'Ctrl+KeyC',
     paste: 'Ctrl+Shift+KeyV',
@@ -19,6 +20,13 @@ export const DEFAULT_SHORTCUTS = {
     closeSearch: 'Escape',
   },
 };
+
+export const MODIFIER_COMBINATIONS = [
+  'Ctrl', 'Alt', 'Shift', 'Meta',
+  'Ctrl+Alt', 'Ctrl+Shift', 'Ctrl+Meta', 'Alt+Shift', 'Alt+Meta', 'Shift+Meta',
+  'Ctrl+Alt+Shift', 'Ctrl+Alt+Meta', 'Ctrl+Shift+Meta', 'Alt+Shift+Meta',
+  'Ctrl+Alt+Shift+Meta',
+];
 
 export function shortcutFromEvent(event) {
   const { ctrlKey, altKey, shiftKey, metaKey } = event;
@@ -62,5 +70,12 @@ export function formatShortcut(shortcut) {
 
 export function findShortcut(shortcuts, scope, binding) {
   if (!binding) return undefined;
-  return Object.keys(DEFAULT_SHORTCUTS[scope]).find((action) => shortcuts[action] === binding);
+  // Preserve individually configured bindings when adding the number group to older settings.
+  const exact = Object.keys(DEFAULT_SHORTCUTS[scope]).find((action) =>
+    action !== 'sessionNumber' && shortcuts[action] === binding
+  );
+  if (exact || scope !== 'terminal') return exact;
+
+  const digits = /^(.+)\+Digit[0-9]$/.exec(binding);
+  if (digits && digits[1] === shortcuts.sessionNumber) return 'sessionNumber';
 }
