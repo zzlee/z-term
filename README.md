@@ -14,11 +14,13 @@ A Termux-inspired WebUI terminal emulator backed by real interactive PTY session
 ## Quick Start
 
 ```bash
-npm install
+npm ci
 npm start
 ```
 
 Open `http://127.0.0.1:7681` in your browser.
+
+For a fresh Ubuntu installation, see [Tailnet-only deployment (繁體中文)](docs/deploy-tailscale.md) for a no-`sudo`, no-app-token setup with Tailscale Serve.
 
 ## CLI Options
 
