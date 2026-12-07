@@ -1,8 +1,8 @@
 export const DEFAULT_SHORTCUTS = {
   terminal: {
-    newSession: 'Ctrl+Alt+KeyN',
-    previousSession: 'Ctrl+Alt+ArrowLeft',
-    nextSession: 'Ctrl+Alt+ArrowRight',
+    newSession: 'Ctrl+Shift+KeyT',
+    previousSession: 'Ctrl+Shift+ArrowLeft',
+    nextSession: 'Ctrl+Shift+ArrowRight',
     copy: 'Ctrl+Shift+KeyC',
     copySelection: 'Ctrl+KeyC',
     paste: 'Ctrl+Shift+KeyV',

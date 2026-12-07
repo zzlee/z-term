@@ -2085,9 +2085,9 @@ class ZTermApp {
         this.copyActiveSelection({ clear: true });
         break;
       case 'paste':
+        // On origins without clipboard access, let the browser handle its native paste chord.
+        if (!navigator.clipboard?.readText && binding === 'Ctrl+Shift+KeyV') return false;
         this.pasteToActive();
-        // Keep the native paste fallback for the browser's default paste chord.
-        if (binding === DEFAULT_SHORTCUTS.terminal.paste) return false;
         break;
       case 'openSearch': this.openSearch(); break;
       case 'pageUp': rt.term.scrollPages(-1); break;
