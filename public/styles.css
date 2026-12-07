@@ -918,11 +918,45 @@ body {
   color: var(--muted);
 }
 
-.setting-hint code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--surface-elevated);
-  color: var(--text);
+.shortcut-actions,
+.shortcut-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.shortcut-actions {
+  justify-content: space-between;
+}
+
+.shortcut-hint,
+.shortcut-description,
+.shortcut-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.shortcuts-list h3 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+}
+
+.shortcut-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.shortcut-row strong {
+  font-size: 13px;
+}
+
+.shortcut-controls button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .modal-actions {

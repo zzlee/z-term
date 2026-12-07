@@ -6,9 +6,11 @@ import { Unicode11Addon } from '/vendor/xterm/addon-unicode11.mjs';
 import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
+import { DEFAULT_SHORTCUTS, findShortcut, formatShortcut, shortcutFromEvent } from './shortcuts.js';
 
 const SETTINGS_STORAGE_KEY = 'zterm:settings';
 const TOKEN_STORAGE_KEY = 'zterm:token';
+const DEFAULT_BINDINGS = { ...DEFAULT_SHORTCUTS.terminal, ...DEFAULT_SHORTCUTS.search };
 
 const DEFAULT_SETTINGS = {
   language: 'zh-TW',
@@ -22,13 +24,18 @@ const DEFAULT_SETTINGS = {
   copyOnSelect: true,
   mouseMode: false,
   minimalBar: false,
+  shortcuts: DEFAULT_BINDINGS,
 };
 
 function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const saved = JSON.parse(raw);
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      shortcuts: { ...DEFAULT_BINDINGS, ...saved?.shortcuts },
+    };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -137,6 +144,12 @@ class ZTermApp {
       settingsModal: document.getElementById('settings-modal'),
       settingsTitle: document.getElementById('settings-title'),
       settingsCloseBtn: document.getElementById('settings-close-btn'),
+      settingsGeneral: document.getElementById('settings-general'),
+      settingsShortcutsBtn: document.getElementById('settings-shortcuts-btn'),
+      settingsShortcuts: document.getElementById('settings-shortcuts'),
+      shortcutsBackBtn: document.getElementById('shortcuts-back-btn'),
+      shortcutsResetBtn: document.getElementById('shortcuts-reset-btn'),
+      shortcutsList: document.getElementById('shortcuts-list'),
       settingLanguage: document.getElementById('setting-language'),
       settingTheme: document.getElementById('setting-theme'),
       settingFontSize: document.getElementById('setting-font-size'),
@@ -198,8 +211,7 @@ class ZTermApp {
       this.el.installAppBtn.textContent = tr.installAppBtn;
     }
 
-    this.el.searchToggleBtn.title = tr.searchToggleTitle;
-    this.el.pasteBtn.title = tr.pasteTitle;
+    this.updateShortcutTitles();
     this.el.uploadBtn.title = tr.uploadTitle;
     this.el.dropOverlay.textContent = tr.dropHint;
     this.el.fontDecBtn.title = tr.fontDecTitle;
@@ -211,12 +223,9 @@ class ZTermApp {
     this.el.searchInput.placeholder = tr.searchPlaceholder;
     this.el.searchCaseBtn.title = tr.searchCaseTitle;
     this.el.searchRegexBtn.title = tr.searchRegexTitle;
-    this.el.searchPrevBtn.title = tr.searchPrevTitle;
-    this.el.searchNextBtn.title = tr.searchNextTitle;
     this.el.searchCloseBtn.title = tr.closeTitle;
 
     this.el.scrollBottomBtn.textContent = tr.scrollBottom;
-    this.el.scrollBottomBtn.title = tr.scrollBottomTitle;
     this.el.textSelectBtn.title = tr.textSelectTitle;
     this.el.selectModeBannerText.textContent = tr.selectModeBanner;
     this.el.selectModeExitBtn.textContent = tr.selectModeDone;
@@ -228,6 +237,9 @@ class ZTermApp {
     this.updateExitedBanner();
 
     this.el.settingsTitle.textContent = tr.settingsTitle;
+    this.el.settingsShortcutsBtn.textContent = `${tr.shortcutsTitle} →`;
+    this.el.shortcutsBackBtn.textContent = tr.shortcutsBack;
+    this.el.shortcutsResetBtn.textContent = tr.shortcutsReset;
     const setText = (id, text) => {
       const node = document.getElementById(id);
       if (node) node.textContent = text;
@@ -243,9 +255,8 @@ class ZTermApp {
     setText('label-setting-copy-on-select', tr.settingCopyOnSelect);
     setText('label-setting-mouse-mode', tr.settingMouseMode);
     setText('label-setting-minimal-bar', tr.settingMinimalBar);
-
-    const hintEl = document.getElementById('settings-hint');
-    if (hintEl) hintEl.innerHTML = tr.settingsHint;
+    setText('settings-hint', tr.settingsHint);
+    setText('shortcuts-hint', tr.shortcutsHint);
 
     const cursorOpts = this.el.settingCursorStyle.options;
     if (cursorOpts.length >= 3) {
@@ -626,58 +637,7 @@ class ZTermApp {
       initialized: false,
     };
 
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type !== 'keydown') return true;
-
-      // Copy / Paste shortcuts
-      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
-        this.copyActiveSelection({ clear: false });
-        return false;
-      }
-      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'KeyC' && term.hasSelection()) {
-        this.copyActiveSelection({ clear: true });
-        return false;
-      }
-      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') {
-        this.pasteToActive();
-        return false;
-      }
-      if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyF') {
-        this.openSearch();
-        return false;
-      }
-      if (ev.ctrlKey && ev.altKey && ev.code === 'KeyN') {
-        this.createSession();
-        return false;
-      }
-      if (ev.ctrlKey && ev.altKey && ev.code === 'ArrowLeft') {
-        this.cycleSession(-1);
-        return false;
-      }
-      if (ev.ctrlKey && ev.altKey && ev.code === 'ArrowRight') {
-        this.cycleSession(1);
-        return false;
-      }
-      if (ev.shiftKey && !ev.ctrlKey && !ev.altKey) {
-        if (ev.code === 'PageUp') {
-          term.scrollPages(-1);
-          return false;
-        }
-        if (ev.code === 'PageDown') {
-          term.scrollPages(1);
-          return false;
-        }
-        if (ev.code === 'Home') {
-          term.scrollToTop();
-          return false;
-        }
-        if (ev.code === 'End') {
-          term.scrollToBottom();
-          return false;
-        }
-      }
-      return true;
-    });
+    term.attachCustomKeyEventHandler((event) => this.handleTerminalShortcut(event, rt));
 
     term.onData((data) => {
       const payload = this.applyStickyModifiers(data);
@@ -926,7 +886,10 @@ class ZTermApp {
       this.el.exitedBanner?.classList.add('hidden');
       return;
     }
-    this.el.exitedBannerText.textContent = this.t().exitedBanner(active.exitCode ?? 0);
+    const binding = this.settings.shortcuts.restartSession;
+    this.el.exitedBannerText.textContent = this.t().exitedBanner(
+      active.exitCode ?? 0, binding && formatShortcut(binding)
+    );
     this.el.exitedBanner.classList.remove('hidden');
   }
 
@@ -1054,7 +1017,7 @@ class ZTermApp {
             return;
           }
           const seq = this.applyStickyModifiers(keyDef.seq);
-          this.sendInput(activeRt, seq);
+          this.sendInput(activeRt, seq, { fromExtraKeys: true });
           activeRt.term.focus();
         };
 
@@ -1161,10 +1124,11 @@ class ZTermApp {
     return result;
   }
 
-  sendInput(rt, data) {
+  sendInput(rt, data, { fromExtraKeys = false } = {}) {
     const meta = this.sessions.find((s) => s.id === rt.id);
     if (meta && !meta.alive) {
-      if (data === '\r' || data === '\n') {
+      const usesDefault = this.settings.shortcuts.restartSession === DEFAULT_SHORTCUTS.terminal.restartSession;
+      if ((fromExtraKeys || usesDefault) && (data === '\r' || data === '\n')) {
         this.restartSession(rt.id);
       }
       return;
@@ -2098,11 +2062,170 @@ class ZTermApp {
   openSettings() {
     this.syncSettingsUI();
     this.el.settingsModal.classList.remove('hidden');
+    this.showShortcutSettings(false);
   }
 
   closeSettings() {
     this.el.settingsModal.classList.add('hidden');
     this.focusActiveTerminal();
+  }
+
+  handleTerminalShortcut(event, rt) {
+    if (event.type !== 'keydown') return true;
+
+    const binding = shortcutFromEvent(event);
+    const action = findShortcut(this.settings.shortcuts, 'terminal', binding);
+    switch (action) {
+      case 'newSession': this.createSession(); break;
+      case 'previousSession': this.cycleSession(-1); break;
+      case 'nextSession': this.cycleSession(1); break;
+      case 'copy': this.copyActiveSelection(); break;
+      case 'copySelection':
+        if (!rt.term.hasSelection()) return true;
+        this.copyActiveSelection({ clear: true });
+        break;
+      case 'paste':
+        this.pasteToActive();
+        // Keep the native paste fallback for the browser's default paste chord.
+        if (binding === DEFAULT_SHORTCUTS.terminal.paste) return false;
+        break;
+      case 'openSearch': this.openSearch(); break;
+      case 'pageUp': rt.term.scrollPages(-1); break;
+      case 'pageDown': rt.term.scrollPages(1); break;
+      case 'scrollTop': rt.term.scrollToTop(); break;
+      case 'scrollBottom': rt.term.scrollToBottom(); break;
+      case 'restartSession': {
+        const session = this.sessions.find((s) => s.id === rt.id);
+        if (!session || session.alive) return true;
+        if (!event.repeat) this.restartSession(rt.id);
+        break;
+      }
+      default: return true;
+    }
+    event.preventDefault();
+    return false;
+  }
+
+  updateShortcutTitles() {
+    const tr = this.t();
+    for (const [element, action, title] of [
+      [this.el.newSessionBtn, 'newSession', tr.newSessionBtn],
+      [this.el.searchToggleBtn, 'openSearch', tr.searchToggleTitle],
+      [this.el.pasteBtn, 'paste', tr.pasteTitle],
+      [this.el.scrollBottomBtn, 'scrollBottom', tr.scrollBottomTitle],
+      [this.el.searchPrevBtn, 'previousMatch', tr.searchPrevTitle],
+      [this.el.searchNextBtn, 'nextMatch', tr.searchNextTitle],
+    ]) {
+      const binding = this.settings.shortcuts[action];
+      element.title = binding ? `${title} (${formatShortcut(binding)})` : title;
+    }
+  }
+
+  showShortcutSettings(show) {
+    const tr = this.t();
+    this.el.settingsGeneral.classList.toggle('hidden', show);
+    this.el.settingsShortcuts.classList.toggle('hidden', !show);
+    this.el.settingsTitle.textContent = show ? tr.shortcutsTitle : tr.settingsTitle;
+    if (show) {
+      this.renderShortcutSettings();
+      this.el.shortcutsBackBtn.focus();
+    } else {
+      this.el.settingsShortcutsBtn.focus();
+    }
+  }
+
+  saveShortcuts(shortcuts) {
+    this.settings.shortcuts = shortcuts;
+    saveSettings(this.settings);
+    this.updateShortcutTitles();
+    this.updateExitedBanner();
+  }
+
+  renderShortcutSettings() {
+    const tr = this.t();
+    const list = this.el.shortcutsList;
+    list.replaceChildren();
+    for (const [scope, bindings] of Object.entries(DEFAULT_SHORTCUTS)) {
+      const heading = document.createElement('h3');
+      heading.textContent = tr.shortcutScopes[scope];
+      list.append(heading);
+
+      for (const action of Object.keys(bindings)) {
+        const [name, description] = tr.shortcutActions[action];
+        const row = document.createElement('div');
+        row.className = 'shortcut-row';
+        const label = document.createElement('strong');
+        label.textContent = name;
+        const detail = document.createElement('p');
+        detail.className = 'shortcut-description';
+        detail.textContent = description;
+        const controls = document.createElement('div');
+        controls.className = 'shortcut-controls';
+        const record = document.createElement('button');
+        const clear = document.createElement('button');
+        for (const button of [record, clear]) {
+          button.type = 'button';
+          button.className = 'btn-ghost';
+        }
+        clear.textContent = tr.shortcutClear;
+        clear.setAttribute('aria-label', `${tr.shortcutClear}: ${name}`);
+        const status = document.createElement('p');
+        status.className = 'shortcut-status';
+        status.setAttribute('role', 'status');
+        let recording = false;
+
+        const updateRow = () => {
+          const binding = this.settings.shortcuts[action];
+          const key = binding ? formatShortcut(binding) : tr.shortcutUnassigned;
+          record.textContent = recording ? tr.shortcutRecording : key;
+          record.setAttribute('aria-pressed', String(recording));
+          record.setAttribute('aria-label', `${name}: ${record.textContent}`);
+          clear.disabled = !binding;
+        };
+        const saveBinding = (binding) => {
+          this.saveShortcuts({ ...this.settings.shortcuts, [action]: binding });
+          status.textContent = '';
+          recording = false;
+          updateRow();
+        };
+
+        record.addEventListener('click', () => {
+          recording = !recording;
+          status.textContent = '';
+          updateRow();
+          record.focus();
+        });
+        record.addEventListener('blur', () => {
+          recording = false;
+          status.textContent = '';
+          updateRow();
+        });
+        record.addEventListener('keydown', (event) => {
+          if (!recording) return;
+          if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) return;
+          event.preventDefault();
+          if (event.repeat) return;
+          const binding = shortcutFromEvent(event);
+          if (!binding) return;
+
+          const conflict = findShortcut(this.settings.shortcuts, scope, binding);
+          if (conflict && conflict !== action) {
+            status.textContent = tr.shortcutConflict(formatShortcut(binding), tr.shortcutActions[conflict][0]);
+            return;
+          }
+          saveBinding(binding);
+        });
+        clear.addEventListener('click', () => {
+          saveBinding(null);
+          record.focus();
+        });
+
+        updateRow();
+        controls.append(record, clear);
+        row.append(label, detail, controls, status);
+        list.append(row);
+      }
+    }
   }
 
   openRenameModal(session) {
@@ -2309,17 +2432,24 @@ class ZTermApp {
     });
     this.el.searchInput.addEventListener('input', () => this.runSearch('next'));
     this.el.searchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        this.runSearch(e.shiftKey ? 'prev' : 'next');
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
+      const action = findShortcut(this.settings.shortcuts, 'search', shortcutFromEvent(e));
+      if (!action) return;
+      e.preventDefault();
+      if (action === 'closeSearch') {
         this.closeSearch();
+      } else {
+        this.runSearch(action === 'previousMatch' ? 'prev' : 'next');
       }
     });
 
     // Settings modal
     this.el.settingsCloseBtn.addEventListener('click', () => this.closeSettings());
+    this.el.settingsShortcutsBtn.addEventListener('click', () => this.showShortcutSettings(true));
+    this.el.shortcutsBackBtn.addEventListener('click', () => this.showShortcutSettings(false));
+    this.el.shortcutsResetBtn.addEventListener('click', () => {
+      this.saveShortcuts({ ...DEFAULT_BINDINGS });
+      this.renderShortcutSettings();
+    });
     this.el.settingsModal.addEventListener('click', (e) => {
       if (e.target === this.el.settingsModal) this.closeSettings();
     });
