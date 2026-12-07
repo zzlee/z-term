@@ -900,7 +900,7 @@ class ZTermApp {
       this.updateExitedBanner();
       return;
     }
-    this.el.activeSessionLabel.textContent = active.name;
+    this.el.activeSessionLabel.textContent = `[${active.index}] ${active.name}`;
     this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || this.t().shellFallback) : this.t().exited;
     const rt = this.runtimes.get(active.id);
     document.title = rt?.title ? `${rt.title} — z-term` : `${active.name} — z-term`;
