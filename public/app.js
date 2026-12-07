@@ -1323,8 +1323,12 @@ class ZTermApp {
   }
 
   /**
-   * Allow direct left-mouse drag selection even when tmux/TUI enables mouse reporting,
-   * unless Mouse Mode is toggled on (Shift+drag always selects text in xterm.js).
+   * Mouse handling:
+   * - If the TUI/app has enabled mouse tracking, pass events through so TUI clicks work.
+   * - If "Mouse Mode" is explicitly on, also pass through.
+   * - Use Shift+drag (or Option+drag on macOS) for native xterm selection when mouse
+   *   tracking is active. The "Select" toggle forces selection even during mouse tracking.
+   * - When mouse tracking is off, let xterm handle normal selection.
    */
   bindMouseSelection(rt) {
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
@@ -1334,30 +1338,43 @@ class ZTermApp {
       if (e.button !== 0) return;
       draggingSelection = true;
 
-      if ((this.settings.mouseMode && !this.selectionMode) || rt.term.modes.mouseTrackingMode === 'none') return;
-      const alreadyForced = isMac ? e.altKey : e.shiftKey;
-      if (alreadyForced) return;
+      const mouseTrackingActive = rt.term.modes.mouseTrackingMode !== 'none';
 
-      e.preventDefault();
-      e.stopImmediatePropagation();
+      // Explicit selection mode: force text selection even when TUI mouse tracking is on.
+      if (this.selectionMode) {
+        if (!mouseTrackingActive) return; // xterm will select normally
+        const alreadyForced = isMac ? e.altKey : e.shiftKey;
+        if (alreadyForced) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const cloned = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          view: window,
+          detail: e.detail,
+          screenX: e.screenX,
+          screenY: e.screenY,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          button: e.button,
+          buttons: e.buttons,
+          ctrlKey: e.ctrlKey,
+          shiftKey: !isMac,
+          altKey: isMac,
+          metaKey: e.metaKey,
+        });
+        e.target.dispatchEvent(cloned);
+        return;
+      }
 
-      const cloned = new MouseEvent('mousedown', {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        detail: e.detail,
-        screenX: e.screenX,
-        screenY: e.screenY,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        button: e.button,
-        buttons: e.buttons,
-        ctrlKey: e.ctrlKey,
-        shiftKey: !isMac,
-        altKey: isMac,
-        metaKey: e.metaKey,
-      });
-      e.target.dispatchEvent(cloned);
+      // Respect TUI mouse tracking (fix: opencode/tmux mouse clicks should work by default).
+      if (mouseTrackingActive) return;
+
+      // No mouse tracking: normal xterm selection.
+      if (!this.settings.mouseMode) return;
+
+      // Mouse mode on but no tracking active: nothing special to intercept.
+      return;
     }, true);
 
     rt._onDocMouseUp = () => {
