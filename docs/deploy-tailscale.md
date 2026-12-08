@@ -57,13 +57,13 @@ npm_package_config_node_gyp_nodedir="$CONDA_PREFIX" npm ci
     {
       "src": ["you@example.com"],
       "dst": ["tag:z-term"],
-      "ip": ["tcp:443"]
+      "ip": ["tcp:7681"]
     }
   ]
 }
 ```
 
-規則會疊加。若原本另有 `*` 到 `*` 的全開規則，或其他規則也允許連到這台節點的 `443`，須一併縮限，才能做到只讓指定帳號存取。
+規則會疊加。若原本另有 `*` 到 `*` 的全開規則，或其他規則也允許連到這台節點的 `7681`，須一併縮限，才能做到只讓指定帳號存取。
 
 ## 3. 啟動 z-term
 
@@ -87,10 +87,10 @@ ss -ltn '( sport = :7681 )'
 
 ## 4. 透過 Tailscale Serve 提供 HTTPS
 
-**若系統已有 Tailscale，且你的帳號可以直接執行 Serve：** 確認主機已加入指定的 tailnet，並在管理介面將節點加上 `tag:z-term`（若使用上面的政策範例）。確認該節點的 HTTPS `443` 沒有其他服務後，執行：
+**若系統已有 Tailscale，且你的帳號可以直接執行 Serve：** 確認主機已加入指定的 tailnet，並在管理介面將節點加上 `tag:z-term`（若使用上面的政策範例）。確認該節點的 HTTPS `7681` 沒有其他服務後，執行：
 
 ```bash
-tailscale serve --bg --https=443 http://127.0.0.1:7681
+tailscale serve --bg --https=7681 http://127.0.0.1:7681
 tailscale serve status
 ```
 
@@ -129,7 +129,7 @@ ts() { "$HOME/.local/bin/tailscale" --socket="$ts_dir/tailscaled.sock" "$@"; }
 
 ts up --hostname=zterm-laptop --accept-dns=false --netfilter-mode=off \
   --advertise-tags=tag:z-term
-ts serve --bg --https=443 http://127.0.0.1:7681
+ts serve --bg --https=7681 http://127.0.0.1:7681
 ts serve status
 ```
 
@@ -137,8 +137,8 @@ ts serve status
 
 ## 5. 驗證只有 tailnet 內可用
 
-1. 從已授權、已連上指定 tailnet 的裝置，開啟 `serve status` 顯示的 `https://<主機名>.<tailnet>.ts.net/`。確認沒有 z-term token 提示，並實際在終端執行 `pwd`，驗證 WebSocket。
+1. 從已授權、已連上指定 tailnet 的裝置，開啟 `serve status` 顯示的 `https://<主機名>.<tailnet>.ts.net:7681/`。確認沒有 z-term token 提示，並實際在終端執行 `pwd`，驗證 WebSocket。
 2. 用未連上該 tailnet 的另一台裝置，確認上述網址和 `http://<部署機的區網 IP>:7681` 都無法連入。如果有未授權的同 tailnet 裝置，也應確認它開不了 HTTPS 網址。
 3. `serve status` 應顯示 `tailnet only`。此部署不使用 **Tailscale Funnel**，也不對公網或實體區網開放 HTTP/HTTPS port；Tailscale 自己可能使用 UDP 建立加密連線。
 
-若要停止分享，對所用的 daemon 執行 `tailscale serve --https=443 off`（userspace 模式用上面的 `ts serve --https=443 off`）。
+若要停止分享，對所用的 daemon 執行 `tailscale serve --https=7681 off`（userspace 模式用上面的 `ts serve --https=7681 off`）。

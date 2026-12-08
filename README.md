@@ -61,6 +61,12 @@ z-term update           # Upgrade in place via install.sh
 z-term uninstall        # Remove z-term (--purge also deletes state/uploads)
 ```
 
+Optional Tailscale HTTPS proxy on port `7681`:
+
+```bash
+sudo tailscale serve --bg --https=7681 http://127.0.0.1:7681
+```
+
 ### Run from Source
 
 ```bash

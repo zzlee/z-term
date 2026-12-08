@@ -336,4 +336,4 @@ esac
 
 printf '\nUseful commands:\n'
 printf '  %s status | logs | restart | stop | update | uninstall\n' "$CLI_TARGET"
-printf '  Optional Tailscale HTTPS: tailscale serve --bg --https=443 http://%s:%s\n' "$display_host" "$ZTERM_PORT"
+printf '  Optional Tailscale HTTPS: tailscale serve --bg --https=%s http://%s:%s\n' "$ZTERM_PORT" "$display_host" "$ZTERM_PORT"
