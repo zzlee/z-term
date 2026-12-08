@@ -47,7 +47,7 @@ test('reconnect replays only missing output and resets in order when history has
   t.after(() => term.dispose());
   const rt = { term };
   applyTerminalOutput(rt, { type: 'init', scrollback: 'seen', seq: 4, scrollbackStartSeq: 0 });
-  applyTerminalOutput(rt, { type: 'init', scrollback: 'seen+missed', seq: 11, scrollbackStartSeq: 0 });
+  applyTerminalOutput(rt, { type: 'init', scrollback: '+missed', seq: 11, scrollbackStartSeq: 4 });
   applyTerminalOutput(rt, { type: 'init', scrollback: 'seen+missed', seq: 11, scrollbackStartSeq: 0 });
   await flush(term);
   assert.equal(currentLine(term), 'seen+missed');

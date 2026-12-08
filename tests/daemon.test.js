@@ -206,6 +206,21 @@ test('z-termd retains TUI input modes and monotonic seq across scrollback wrap',
     assert.ok(init2.scrollback.includes('WRAP_DONE_999'));
     assert.ok(!init2.scrollback.includes('\x1b[?1049;1003;1006h'));
     assert.equal(init2.scrollbackPrefix, '\x1b[?1049;1003;1006h');
+
+    const since = init2.seq - 128;
+    const resumed = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}?since=${since}`);
+    const delta = await waitForMessage(resumed, (m) => m.type === 'init');
+    assert.equal(delta.scrollbackStartSeq, since);
+    assert.equal(delta.seq - since, delta.scrollback.length);
+    assert.ok(delta.scrollback.startsWith(init2.scrollback.slice(-128)));
+    assert.equal(delta.scrollbackPrefix, undefined);
+    resumed.close();
+
+    const expired = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}?since=0`);
+    const full = await waitForMessage(expired, (m) => m.type === 'init');
+    assert.equal(full.scrollback.length, 512 * 1024);
+    assert.equal(full.scrollbackPrefix, init2.scrollbackPrefix);
+    expired.close();
     ws2.close();
   } finally {
     if (srv) await srv.closeAll();

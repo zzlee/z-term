@@ -45,6 +45,19 @@ test('scrollback preserves UTF-16 offsets through growth, wrap and oversized wri
   }
 });
 
+test('resuming from the ring reads only the missing UTF-16 range across its wrap point', () => {
+  const scrollback = new ScrollbackBuffer(10);
+  scrollback.append('abcdefghij');
+  scrollback.append('😀xy');
+  assert.deepEqual(scrollback.replaySince(14, 8), {
+    seq: 14, scrollbackStartSeq: 8, scrollback: 'ij😀xy',
+  });
+  assert.deepEqual(scrollback.replaySince(14, 14), {
+    seq: 14, scrollbackStartSeq: 14, scrollback: '',
+  });
+  assert.equal(scrollback.replaySince(14, 15).scrollback, 'efghij😀xy');
+});
+
 test('eviction can finish an ANSI sequence split at the internal wrap point', () => {
   const scrollback = new ScrollbackBuffer(10);
   scrollback.append('x'.repeat(8));

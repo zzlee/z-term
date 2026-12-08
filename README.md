@@ -11,7 +11,7 @@ A Termux-inspired WebUI terminal emulator backed by real interactive PTY session
 - **Terminal Search, Scroll & Clipboard**: In-terminal find (`Ctrl+Shift+F`) with case/regex toggles, visible scrollbar + touch-drag scrolling (including alternate-screen TUIs like `less`, `vim`, `htop`, `tmux`), `Shift+PageUp`/`PageDown`/`Home`/`End`, floating `↓ Bottom` pill, clickable URLs, copy (`Ctrl+Shift+C`), and paste (`Ctrl+Shift+V`).
 - **Self-Contained Assets**: All `xterm.js` scripts and CSS are served locally from `node_modules`—no external CDN required.
 
-The browser keeps up to 20,000 scrollback lines per terminal. Large replays are parsed in chunks so xterm can yield to input and rendering. Resizing waits for the viewport to settle before reflowing history, and scrolling with text selected does not rebuild the clipboard text until copy is requested.
+The browser keeps up to 20,000 scrollback lines per terminal. Large replays are parsed in chunks and batch scrollbar updates so xterm can yield to input and rendering. On reconnect, `z-termd` sends only the missing output if it still has the requested history. Resizing waits for the viewport to settle before reflowing history, and scrolling with text selected does not rebuild the clipboard text until copy is requested.
 
 ## Quick Start
 

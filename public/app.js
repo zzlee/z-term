@@ -674,10 +674,6 @@ class ZTermApp {
       if (rt.id === this.activeSessionId) this.scheduleTerminalFrame({ selection: true });
     });
 
-    term.onWriteParsed(() => {
-      if (rt.id === this.activeSessionId) this.scheduleTerminalFrame();
-    });
-
     this.bindTouchScroll(rt);
     this.bindMouseSelection(rt);
 
@@ -722,7 +718,11 @@ class ZTermApp {
       }
     }
 
-    const ws = new WebSocket(this.wsUrl(`/ws/term/${encodeURIComponent(rt.id)}`));
+    const url = new URL(this.wsUrl(`/ws/term/${encodeURIComponent(rt.id)}`));
+    if (rt.initialized && Number.isSafeInteger(rt.lastSeq)) {
+      url.searchParams.set('since', rt.lastSeq);
+    }
+    const ws = new WebSocket(url);
     rt.ws = ws;
     rt.lastSentSize = null;
 
@@ -1773,6 +1773,8 @@ class ZTermApp {
     let accumY = 0;
     let velocity = 0; // px per ms
     let mode = null; // null | 'scroll' | 'drawer' | 'ignore' | 'select'
+    let scrollRaf = null;
+    let pendingScrollY = 0;
     let inertiaRaf = null;
     let longPressTimer = null;
     let selectAnchors = null;
@@ -1818,15 +1820,14 @@ class ZTermApp {
       }
     };
 
-    const applyScrollDelta = (dy) => {
+    const applyScrollDelta = (dy, bufferType) => {
       const linePx = getLineHeight();
       accumY += dy;
       const steps = Math.trunc(accumY / linePx);
       if (steps === 0) return;
       accumY -= steps * linePx;
 
-      const buf = rt.term.buffer.active;
-      if (buf.type === 'normal') {
+      if (bufferType === 'normal') {
         // Dragging finger down (steps > 0) reveals older lines above (-steps)
         rt.term.scrollLines(-steps);
         return;
@@ -1844,8 +1845,21 @@ class ZTermApp {
       }
     };
 
+    const flushTouchScroll = () => {
+      if (scrollRaf !== null) {
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = null;
+      }
+      const dy = pendingScrollY;
+      pendingScrollY = 0;
+      if (dy && !rt.disposed && rt.id === this.activeSessionId && rt.term.buffer.active.type === 'normal') {
+        applyScrollDelta(dy, 'normal');
+      }
+    };
+
     rt.paneEl.addEventListener('touchstart', (e) => {
       stopInertia();
+      flushTouchScroll();
       clearLongPress();
       stopAutoScroll?.();
       stopAutoScroll = null;
@@ -1955,11 +1969,25 @@ class ZTermApp {
 
       const instantV = dy / dt;
       velocity = velocity * 0.45 + instantV * 0.55;
-      applyScrollDelta(dy);
+      const bufferType = rt.term.buffer.active.type;
+      if (bufferType === 'normal') {
+        // Apply at most one scrollback move per frame, keeping the full drag distance.
+        pendingScrollY += dy;
+        if (scrollRaf === null) {
+          scrollRaf = requestAnimationFrame(() => {
+            scrollRaf = null;
+            flushTouchScroll();
+          });
+        }
+      } else {
+        flushTouchScroll();
+        applyScrollDelta(dy, bufferType);
+      }
     }, { passive: false });
 
-    const finishTouch = () => {
+    const finishTouch = (event) => {
       clearLongPress();
+      flushTouchScroll();
       stopAutoScroll?.();
       stopAutoScroll = null;
 
@@ -1986,30 +2014,35 @@ class ZTermApp {
       }
 
       const wasScrolling = mode === 'scroll';
-      const v0 = velocity;
-      const buf = rt.term.buffer.active;
       startX = null;
       startY = null;
       lastY = null;
       mode = null;
 
-      if (!wasScrolling || buf.type !== 'normal' || Math.abs(v0) < 0.25) {
+      if (!wasScrolling || event.type === 'touchcancel' || Math.abs(velocity) < 0.25 || performance.now() - lastTime > 80) {
         accumY = 0;
         return;
       }
 
-      let v = Math.max(-4, Math.min(4, v0));
+      const canScroll = () => {
+        if (rt.disposed || rt.id !== this.activeSessionId) return false;
+        const buf = rt.term.buffer.active;
+        return buf.type === 'normal' && (velocity > 0 ? buf.viewportY > 0 : buf.viewportY < buf.baseY);
+      };
+      if (!canScroll()) return;
+
+      let v = Math.max(-4, Math.min(4, velocity));
       let prev = performance.now();
       const stepInertia = (now) => {
         const dt = Math.min(32, Math.max(1, now - prev));
         prev = now;
         v *= Math.pow(0.92, dt / 16);
-        if (Math.abs(v) < 0.04 || rt.disposed) {
+        if (Math.abs(v) < 0.04 || !canScroll()) {
           inertiaRaf = null;
           accumY = 0;
           return;
         }
-        applyScrollDelta(v * dt);
+        applyScrollDelta(v * dt, 'normal');
         inertiaRaf = requestAnimationFrame(stepInertia);
       };
       inertiaRaf = requestAnimationFrame(stepInertia);
@@ -2571,17 +2604,24 @@ class ZTermApp {
     resizeObserver.observe(this.el.terminalContainer);
 
     window.addEventListener('resize', scheduleResponsiveFit);
-    if (window.visualViewport) {
+    const viewport = window.visualViewport;
+    if (viewport) {
+      let viewportFrame = null;
       const syncVisualViewport = () => {
-        const vv = window.visualViewport;
-        this.el.app.style.height = `${vv.height}px`;
-        this.el.app.style.top = `${vv.offsetTop}px`;
+        viewportFrame = null;
+        const height = `${viewport.height}px`;
+        const top = `${viewport.offsetTop}px`;
+        if (this.el.app.style.height !== height) this.el.app.style.height = height;
+        if (this.el.app.style.top !== top) this.el.app.style.top = top;
         if (window.scrollY !== 0 || window.scrollX !== 0) {
           window.scrollTo(0, 0);
         }
       };
-      window.visualViewport.addEventListener('resize', syncVisualViewport);
-      window.visualViewport.addEventListener('scroll', syncVisualViewport);
+      const scheduleVisualViewport = () => {
+        if (viewportFrame === null) viewportFrame = requestAnimationFrame(syncVisualViewport);
+      };
+      viewport.addEventListener('resize', scheduleVisualViewport);
+      viewport.addEventListener('scroll', scheduleVisualViewport);
       syncVisualViewport();
     }
 

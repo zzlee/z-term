@@ -459,7 +459,7 @@ export function createAppServer({
   }, 2000);
   processPollInterval.unref();
 
-  termWss.on('connection', async (ws, _req, sessionId) => {
+  termWss.on('connection', async (ws, req, sessionId) => {
     const isDaemonSession = Boolean(daemonClient?.hasSession(sessionId));
 
     ws.on('message', (raw) => {
@@ -499,8 +499,9 @@ export function createAppServer({
     });
 
     try {
+      const since = new URL(req.url, 'http://localhost').searchParams.get('since');
       const session = isDaemonSession
-        ? await daemonClient.attachClient(sessionId, ws)
+        ? await daemonClient.attachClient(sessionId, ws, since === null ? undefined : Number(since))
         : manager.attachClient(sessionId, ws);
       if (!session) {
         ws.close(4004, 'Session not found');

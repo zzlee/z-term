@@ -124,14 +124,24 @@ export class ScrollbackBuffer {
     return overflow;
   }
 
-  _read(length) {
-    const end = this.start + length * 2;
-    const head = this.storage.toString('utf16le', this.start, end);
+  _read(length, offset = 0) {
+    if (!length) return '';
+    const start = (this.start + offset * 2) % this.storage.length;
+    const end = start + length * 2;
+    const head = this.storage.toString('utf16le', start, end);
     return end <= this.storage.length ? head : head + this.storage.toString('utf16le', 0, end - this.storage.length);
   }
 
   snapshot() {
     return this._read(this.length);
+  }
+
+  replaySince(seq, since) {
+    const startSeq = seq - this.length;
+    if (Number.isSafeInteger(since) && since >= startSeq && since <= seq) {
+      return { seq, scrollbackStartSeq: since, scrollback: this._read(seq - since, since - startSeq) };
+    }
+    return { seq, scrollbackStartSeq: startSeq, scrollback: this.snapshot(), scrollbackPrefix: this.prefix };
   }
 
   get prefix() {

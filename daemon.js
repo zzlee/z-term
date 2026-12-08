@@ -71,7 +71,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       pid: session.pty?.pid ?? null,
       processTitle,
       seq: session.seq,
-      scrollbackStartSeq: session.scrollbackStartSeq,
+      scrollbackStartSeq: session.seq - session.scrollback.length,
     };
   }
 
@@ -94,7 +94,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
 
   function recordOutput(session, chunk) {
     session.seq += chunk.length;
-    session.scrollbackStartSeq += session.scrollback.append(chunk);
+    session.scrollback.append(chunk);
   }
 
   function spawnSessionPty(session) {
@@ -207,7 +207,6 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       signal: null,
       scrollback: new ScrollbackBuffer(MAX_SCROLLBACK_CHARS),
       seq: 0,
-      scrollbackStartSeq: 0,
       pty: null,
     };
 
@@ -263,10 +262,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         return reply({
           ok: true,
           session: serializeSession(session),
-          scrollback: session.scrollback.snapshot(),
-          scrollbackPrefix: session.scrollback.prefix,
-          seq: session.seq,
-          scrollbackStartSeq: session.scrollbackStartSeq,
+          ...session.scrollback.replaySince(session.seq, msg.since),
         });
       }
 

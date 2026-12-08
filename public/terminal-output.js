@@ -7,22 +7,68 @@ function writeInChunks(term, text) {
   }
 }
 
+function deferReplayViewportSync(rt) {
+  // In xterm 6 the viewport synchronizes its scrollbar for every parsed line.
+  // Keep that in step with the parser's batches during replay. Other xterm
+  // versions can use the normal write path if they lack this private hook.
+  const viewport = rt.term._core?._viewport;
+  const sync = viewport?._sync;
+  if (typeof sync !== 'function') return null;
+
+  let queued = false;
+  let latestRow;
+  const flush = () => {
+    if (!queued) return;
+    queued = false;
+    if (!rt.disposed) sync.call(viewport, latestRow);
+  };
+
+  viewport._sync = (row) => {
+    latestRow = row;
+    if (queued) return;
+    queued = true;
+    queueMicrotask(flush);
+  };
+  return {
+    pending: 0,
+    restore() {
+      viewport._sync = sync;
+      flush();
+    },
+  };
+}
+
+function writeReplay(rt, text, prefix = '') {
+  if (text.length > WRITE_CHUNK_SIZE) rt.replayViewport ??= deferReplayViewportSync(rt);
+  const replay = rt.replayViewport;
+  if (replay) replay.pending++;
+  writeInChunks(rt.term, prefix);
+  writeInChunks(rt.term, text);
+  if (replay) {
+    rt.term.write('', () => {
+      if (--replay.pending === 0) {
+        replay.restore();
+        rt.replayViewport = null;
+      }
+    });
+  }
+}
+
 export function applyTerminalOutput(rt, msg) {
   if (msg.type === 'init') {
     const hasSeq = typeof msg.seq === 'number' && typeof msg.scrollbackStartSeq === 'number';
     const lastSeq = rt.lastSeq ?? 0;
     const scrollback = msg.scrollback ?? '';
-    if (!rt.initialized || (hasSeq && lastSeq < msg.scrollbackStartSeq)) {
-      if (scrollback) {
+    if (!rt.initialized || (hasSeq && (lastSeq < msg.scrollbackStartSeq || lastSeq > msg.seq))) {
+      if (scrollback || rt.initialized) {
         // Reset in stream order, after any pending writes from the old socket.
         rt.term.write('', () => rt.term.reset());
-        writeInChunks(rt.term, msg.scrollbackPrefix ?? '');
-        writeInChunks(rt.term, scrollback);
+        writeReplay(rt, scrollback, msg.scrollbackPrefix ?? '');
       }
       rt.lastSeq = hasSeq ? msg.seq : scrollback.length;
     } else if (hasSeq) {
       if (lastSeq < msg.seq) {
-        writeInChunks(rt.term, scrollback.slice(lastSeq - msg.scrollbackStartSeq));
+        writeReplay(rt, scrollback.slice(lastSeq - msg.scrollbackStartSeq));
       }
       rt.lastSeq = msg.seq;
     }

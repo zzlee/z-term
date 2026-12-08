@@ -152,7 +152,11 @@ export class DaemonClient extends EventEmitter {
       if (msg.ok === false) {
         entry.reject(new Error(msg.error || 'Daemon RPC failed'));
       } else {
-        entry.resolve(msg);
+        try {
+          entry.resolve(entry.onResponse ? entry.onResponse(msg) : msg);
+        } catch (err) {
+          entry.reject(err);
+        }
       }
       return;
     }
@@ -201,7 +205,7 @@ export class DaemonClient extends EventEmitter {
     }
   }
 
-  async request(payload, timeoutMs = 5000) {
+  async request(payload, { timeoutMs = 5000, onResponse } = {}) {
     if (!this.socket || this.socket.destroyed || !this.socket.writable) {
       await this.ensureConnected();
     }
@@ -212,7 +216,7 @@ export class DaemonClient extends EventEmitter {
         reject(new Error(`Daemon RPC timeout: ${payload.op}`));
       }, timeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, onResponse });
       this.socket.write(`${JSON.stringify({ id, ...payload })}\n`);
     });
   }
@@ -277,27 +281,30 @@ export class DaemonClient extends EventEmitter {
     return this._sendFireAndForget({ op: 'resize', sessionId: id, cols, rows });
   }
 
-  async attachClient(id, ws) {
+  async attachClient(id, ws, since) {
     await this.ensureConnected();
-    const res = await this.request({ op: 'get', sessionId: id });
-    let set = this.clientsBySession.get(id);
-    if (!set) {
-      set = new Set();
-      this.clientsBySession.set(id, set);
-    }
-    set.add(ws);
-    if (ws.readyState === ws.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'init',
-        session: { ...res.session, clientCount: set.size },
-        scrollback: res.scrollback,
-        scrollbackPrefix: res.scrollbackPrefix,
-        seq: res.seq,
-        scrollbackStartSeq: res.scrollbackStartSeq,
-      }));
-    }
-    this.emit('sessions-changed', this.listSessions());
-    return res.session;
+    return this.request({ op: 'get', sessionId: id, since }, {
+      // Register before processing any following output on the daemon socket.
+      onResponse: (res) => {
+        if (ws.readyState !== ws.OPEN) return res.session;
+        let set = this.clientsBySession.get(id);
+        if (!set) {
+          set = new Set();
+          this.clientsBySession.set(id, set);
+        }
+        set.add(ws);
+        ws.send(JSON.stringify({
+          type: 'init',
+          session: { ...res.session, clientCount: set.size },
+          scrollback: res.scrollback,
+          scrollbackPrefix: res.scrollbackPrefix,
+          seq: res.seq,
+          scrollbackStartSeq: res.scrollbackStartSeq,
+        }));
+        this.emit('sessions-changed', this.listSessions());
+        return res.session;
+      },
+    });
   }
 
   detachClient(id, ws) {

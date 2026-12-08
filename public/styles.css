@@ -1016,6 +1016,17 @@ body {
   accent-color: var(--accent);
 }
 
+@media (pointer: coarse) {
+  .floating-drawer-btn,
+  .scroll-bottom-btn,
+  .select-mode-banner,
+  .selection-toolbar,
+  .exited-banner {
+    background: var(--surface-elevated);
+    backdrop-filter: none;
+  }
+}
+
 @media (max-width: 520px) {
   .topbar {
     padding: 0 4px;
