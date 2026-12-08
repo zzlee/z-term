@@ -59,7 +59,7 @@ export function applyTerminalOutput(rt, msg) {
     const hasSeq = typeof msg.seq === 'number' && typeof msg.scrollbackStartSeq === 'number';
     const lastSeq = rt.lastSeq ?? 0;
     const scrollback = msg.scrollback ?? '';
-    if (!rt.initialized || (hasSeq && (lastSeq < msg.scrollbackStartSeq || lastSeq > msg.seq))) {
+    if (msg.snapshot || !rt.initialized || (hasSeq && (lastSeq < msg.scrollbackStartSeq || lastSeq > msg.seq))) {
       if (scrollback || rt.initialized) {
         // Reset in stream order, after any pending writes from the old socket.
         rt.term.write('', () => rt.term.reset());

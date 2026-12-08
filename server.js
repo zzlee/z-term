@@ -427,7 +427,13 @@ export function createAppServer({
     return next(err);
   });
 
-  const termWss = new WebSocketServer({ noServer: true });
+  const termWss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: {
+      threshold: 1024,
+      zlibDeflateOptions: { level: 1 },
+    },
+  });
   const eventsWss = new WebSocketServer({ noServer: true });
 
   function broadcastSessionsUpdate() {
@@ -499,9 +505,18 @@ export function createAppServer({
     });
 
     try {
-      const since = new URL(req.url, 'http://localhost').searchParams.get('since');
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const since = params.get('since');
+      const maxChars = params.get('maxChars');
+      const snapshot = params.get('snapshot') === '1';
+      const scrollbackLines = params.get('scrollbackLines');
       const session = isDaemonSession
-        ? await daemonClient.attachClient(sessionId, ws, since === null ? undefined : Number(since))
+        ? await daemonClient.attachClient(sessionId, ws, {
+          since: since === null ? undefined : Number(since),
+          maxChars: maxChars === null ? undefined : Number(maxChars),
+          snapshot,
+          scrollbackLines: scrollbackLines === null ? undefined : Number(scrollbackLines),
+        })
         : manager.attachClient(sessionId, ws);
       if (!session) {
         ws.close(4004, 'Session not found');

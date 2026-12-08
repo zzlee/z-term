@@ -281,9 +281,11 @@ export class DaemonClient extends EventEmitter {
     return this._sendFireAndForget({ op: 'resize', sessionId: id, cols, rows });
   }
 
-  async attachClient(id, ws, since) {
+  async attachClient(id, ws, opts) {
     await this.ensureConnected();
-    return this.request({ op: 'get', sessionId: id, since }, {
+    const { since, maxChars, snapshot, scrollbackLines } =
+      typeof opts === 'object' && opts !== null ? opts : { since: opts };
+    return this.request({ op: 'get', sessionId: id, since, maxChars, snapshot, scrollbackLines }, {
       // Register before processing any following output on the daemon socket.
       onResponse: (res) => {
         if (ws.readyState !== ws.OPEN) return res.session;
@@ -296,6 +298,7 @@ export class DaemonClient extends EventEmitter {
         ws.send(JSON.stringify({
           type: 'init',
           session: { ...res.session, clientCount: set.size },
+          snapshot: Boolean(res.snapshot),
           scrollback: res.scrollback,
           scrollbackPrefix: res.scrollbackPrefix,
           seq: res.seq,

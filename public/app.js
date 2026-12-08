@@ -15,6 +15,14 @@ import {
 const SETTINGS_STORAGE_KEY = 'zterm:settings';
 const TOKEN_STORAGE_KEY = 'zterm:token';
 const DEFAULT_BINDINGS = { ...DEFAULT_SHORTCUTS.terminal, ...DEFAULT_SHORTCUTS.search };
+const MOBILE_SCROLLBACK_LINES = 5000;
+const DESKTOP_SCROLLBACK_LINES = 20000;
+const MOBILE_INITIAL_REPLAY_CHARS = 64 * 1024;
+const DESKTOP_INITIAL_REPLAY_CHARS = 128 * 1024;
+const MOBILE_SNAPSHOT_SCROLLBACK_LINES = 300;
+const DESKTOP_SNAPSHOT_SCROLLBACK_LINES = 1000;
+const BACKGROUND_WS_IDLE_MS = 10_000;
+const MAX_BACKGROUND_PENDING_CHARS = 128 * 1024;
 
 const DEFAULT_SETTINGS = {
   language: 'zh-TW',
@@ -76,7 +84,10 @@ class ZTermApp {
     this.sessions = [];
     this.activeSessionId = null;
     this.runtimes = new Map();
+    this.webglLru = [];
+    this.maxWebglContexts = this.isCoarsePointer() ? 3 : 4;
     this.webglUnavailable = false;
+    this._lastSessionListKey = '';
     this.terminalFrame = null;
     this.fitPending = false;
     this.selectionUIPending = false;
@@ -181,6 +192,10 @@ class ZTermApp {
       authRememberInput: document.getElementById('auth-remember-input'),
       authError: document.getElementById('auth-error'),
     };
+  }
+
+  isCoarsePointer() {
+    return Boolean(window.matchMedia?.('(pointer: coarse)').matches);
   }
 
   t() {
@@ -422,11 +437,10 @@ class ZTermApp {
     ws.addEventListener('open', () => {
       this.el.connectionStatus.textContent = this.t().connected;
       this.el.connectionStatus.classList.remove('offline');
-      for (const rt of this.runtimes.values()) {
-        if (!rt.disposed && (!rt.ws || (rt.ws.readyState !== WebSocket.OPEN && rt.ws.readyState !== WebSocket.CONNECTING))) {
-          clearTimeout(rt.reconnectTimer);
-          this.connectTerminalSocket(rt);
-        }
+      const activeRt = this.runtimes.get(this.activeSessionId);
+      if (activeRt && !activeRt.disposed && (!activeRt.ws || (activeRt.ws.readyState !== WebSocket.OPEN && activeRt.ws.readyState !== WebSocket.CONNECTING))) {
+        clearTimeout(activeRt.reconnectTimer);
+        this.connectTerminalSocket(activeRt);
       }
     });
 
@@ -598,9 +612,12 @@ class ZTermApp {
     }
 
     const theme = THEMES[this.settings.theme] || THEMES.termux;
+    const isActive = sessionId === this.activeSessionId;
     const paneEl = document.createElement('div');
-    paneEl.className = 'terminal-pane hidden';
+    paneEl.className = isActive ? 'terminal-pane' : 'terminal-pane inactive';
     paneEl.dataset.sessionId = sessionId;
+    paneEl.setAttribute('aria-hidden', String(!isActive));
+    paneEl.inert = !isActive;
     this.el.terminalContainer.appendChild(paneEl);
 
     const term = new Terminal({
@@ -610,7 +627,7 @@ class ZTermApp {
       cursorStyle: this.settings.cursorStyle,
       cursorBlink: this.settings.cursorBlink,
       allowProposedApi: true,
-      scrollback: 20000,
+      scrollback: this.isCoarsePointer() ? MOBILE_SCROLLBACK_LINES : DESKTOP_SCROLLBACK_LINES,
       scrollOnUserInput: true,
       scrollSensitivity: 1.5,
       fastScrollSensitivity: 5,
@@ -633,6 +650,7 @@ class ZTermApp {
     term.unicode.activeVersion = '11';
 
     term.open(paneEl);
+    fitAddon.fit();
 
     const rt = {
       id: sessionId,
@@ -643,6 +661,11 @@ class ZTermApp {
       webglAddon: null,
       ws: null,
       reconnectTimer: null,
+      idleDisconnectTimer: null,
+      backgroundPaused: false,
+      pendingMessages: [],
+      pendingChars: 0,
+      needsResync: false,
       disposed: false,
       initialized: false,
     };
@@ -704,23 +727,99 @@ class ZTermApp {
     });
 
     this.runtimes.set(sessionId, rt);
+    if (isActive) {
+      this.enableWebgl(rt);
+    }
     this.connectTerminalSocket(rt);
     return rt;
   }
 
+  queueBackgroundMessage(rt, msg) {
+    if (msg.type === 'init') {
+      rt.pendingMessages = [msg];
+      rt.pendingChars = msg.scrollback?.length ?? 0;
+    } else {
+      const len = msg.data?.length ?? 0;
+      const last = rt.pendingMessages[rt.pendingMessages.length - 1];
+      if (last && last.type === 'output') {
+        last.data += msg.data;
+        last.seq = msg.seq;
+      } else {
+        rt.pendingMessages.push({ ...msg });
+      }
+      rt.pendingChars += len;
+    }
+    if (rt.pendingChars > MAX_BACKGROUND_PENDING_CHARS) {
+      rt.needsResync = true;
+      this.pauseBackgroundSocket(rt);
+    }
+  }
+
+  flushPendingMessages(rt) {
+    if (!rt.pendingMessages.length) return;
+    const queue = rt.pendingMessages;
+    rt.pendingMessages = [];
+    rt.pendingChars = 0;
+    for (const msg of queue) {
+      applyTerminalOutput(rt, msg);
+    }
+    this.scheduleTerminalFrame({ selection: true });
+  }
+
+  pauseBackgroundSocket(rt) {
+    if (rt.disposed) return;
+    clearTimeout(rt.idleDisconnectTimer);
+    rt.idleDisconnectTimer = null;
+    clearTimeout(rt.reconnectTimer);
+    rt.reconnectTimer = null;
+    rt.backgroundPaused = true;
+    rt.pendingMessages = [];
+    rt.pendingChars = 0;
+    const ws = rt.ws;
+    rt.ws = null;
+    if (ws) {
+      try {
+        ws.close(1000, 'Background idle');
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
   connectTerminalSocket(rt) {
     if (rt.disposed) return;
+    clearTimeout(rt.idleDisconnectTimer);
+    rt.idleDisconnectTimer = null;
+    clearTimeout(rt.reconnectTimer);
+    rt.reconnectTimer = null;
+    rt.backgroundPaused = false;
+    rt.needsResync = false;
+    rt.pendingMessages = [];
+    rt.pendingChars = 0;
+
     if (rt.ws) {
+      const prevWs = rt.ws;
+      rt.ws = null;
       try {
-        rt.ws.close();
+        prevWs.close();
       } catch {
         // Ignore
       }
     }
 
     const url = new URL(this.wsUrl(`/ws/term/${encodeURIComponent(rt.id)}`));
+    url.searchParams.set('snapshot', '1');
+    url.searchParams.set(
+      'scrollbackLines',
+      this.isCoarsePointer() ? MOBILE_SNAPSHOT_SCROLLBACK_LINES : DESKTOP_SNAPSHOT_SCROLLBACK_LINES
+    );
     if (rt.initialized && Number.isSafeInteger(rt.lastSeq)) {
       url.searchParams.set('since', rt.lastSeq);
+    } else {
+      const initialChars = this.isCoarsePointer()
+        ? MOBILE_INITIAL_REPLAY_CHARS
+        : DESKTOP_INITIAL_REPLAY_CHARS;
+      url.searchParams.set('maxChars', initialChars);
     }
     const ws = new WebSocket(url);
     rt.ws = ws;
@@ -743,7 +842,11 @@ class ZTermApp {
         return;
       }
       if (msg.type === 'init' || msg.type === 'output') {
-        applyTerminalOutput(rt, msg);
+        if (rt.id === this.activeSessionId) {
+          applyTerminalOutput(rt, msg);
+        } else {
+          this.queueBackgroundMessage(rt, msg);
+        }
       } else if (msg.type === 'exit') {
         const s = this.sessions.find((item) => item.id === rt.id);
         if (s) {
@@ -768,11 +871,11 @@ class ZTermApp {
     });
 
     ws.addEventListener('close', (ev) => {
-      if (rt.disposed || rt.ws !== ws || ev.code === 4004 || ev.code === 1000) return;
+      if (rt.disposed || rt.ws !== ws || rt.backgroundPaused || ev.code === 4004 || ev.code === 1000) return;
       clearTimeout(rt.reconnectTimer);
       const delay = ev.code === 1012 ? 400 : 1200;
       rt.reconnectTimer = setTimeout(() => {
-        if (!rt.disposed && this.sessions.some((s) => s.id === rt.id)) {
+        if (!rt.disposed && !rt.backgroundPaused && this.sessions.some((s) => s.id === rt.id)) {
           this.connectTerminalSocket(rt);
         }
       }, delay);
@@ -782,6 +885,8 @@ class ZTermApp {
   disposeRuntime(id, rt) {
     rt.disposed = true;
     clearTimeout(rt.reconnectTimer);
+    clearTimeout(rt.idleDisconnectTimer);
+    this.webglLru = this.webglLru.filter((item) => item !== id);
     if (rt.ws) {
       try {
         rt.ws.close();
@@ -802,37 +907,82 @@ class ZTermApp {
     if (!sessionId) return;
     const previous = this.runtimes.get(this.activeSessionId);
     if (previous && previous.id !== sessionId) {
-      previous.webglAddon?.dispose();
-      previous.webglAddon = null;
+      clearTimeout(previous.idleDisconnectTimer);
+      previous.idleDisconnectTimer = setTimeout(() => {
+        previous.idleDisconnectTimer = null;
+        if (!previous.disposed && previous.id !== this.activeSessionId) {
+          this.pauseBackgroundSocket(previous);
+        }
+      }, BACKGROUND_WS_IDLE_MS);
     }
     this.activeSessionId = sessionId;
     const rt = this.ensureRuntime(sessionId);
+    clearTimeout(rt.idleDisconnectTimer);
+    rt.idleDisconnectTimer = null;
 
     for (const [id, item] of this.runtimes.entries()) {
-      item.paneEl.classList.toggle('hidden', id !== sessionId);
+      const inactive = id !== sessionId;
+      item.paneEl.classList.toggle('inactive', inactive);
+      item.paneEl.setAttribute('aria-hidden', String(inactive));
+      item.paneEl.inert = inactive;
+    }
+
+    this.enableWebgl(rt);
+
+    if (
+      rt.backgroundPaused ||
+      rt.needsResync ||
+      !rt.ws ||
+      rt.ws.readyState === WebSocket.CLOSED ||
+      rt.ws.readyState === WebSocket.CLOSING
+    ) {
+      this.connectTerminalSocket(rt);
+    } else {
+      this.flushPendingMessages(rt);
     }
 
     this.renderSessionList();
     this.updateActiveHeader();
     this.fitActiveTerminal();
 
-    requestAnimationFrame(() => {
-      if (rt.disposed || this.activeSessionId !== sessionId) return;
-      this.enableWebgl(rt);
-      rt.term.focus();
-    });
+    if (!this.isCoarsePointer()) {
+      requestAnimationFrame(() => {
+        if (rt.disposed || this.activeSessionId !== sessionId) return;
+        rt.term.focus();
+      });
+    }
   }
 
   enableWebgl(rt) {
-    if (this.webglUnavailable || rt.webglAddon) return;
+    if (this.webglUnavailable) return;
+    if (rt.webglAddon) {
+      this.webglLru = this.webglLru.filter((id) => id !== rt.id);
+      this.webglLru.push(rt.id);
+      return;
+    }
+
+    while (this.webglLru.length >= this.maxWebglContexts) {
+      const evictId = this.webglLru.shift();
+      if (evictId === rt.id) continue;
+      const victim = this.runtimes.get(evictId);
+      if (victim?.webglAddon) {
+        victim.webglAddon.dispose();
+        victim.webglAddon = null;
+      }
+    }
+
     let addon;
     try {
       addon = new WebglAddon();
       rt.term.loadAddon(addon);
       rt.webglAddon = addon;
+      this.webglLru.push(rt.id);
       addon.onContextLoss(() => {
         addon.dispose();
-        rt.webglAddon = null;
+        if (rt.webglAddon === addon) {
+          rt.webglAddon = null;
+        }
+        this.webglLru = this.webglLru.filter((id) => id !== rt.id);
       });
     } catch {
       // xterm's DOM renderer remains available when WebGL cannot initialize.
@@ -877,6 +1027,12 @@ class ZTermApp {
   }
 
   renderSessionList() {
+    const key = `${this.settings.language}|${this.activeSessionId || ''}|${this.sessions
+      .map((s) => `${s.id}:${s.index}:${s.name}:${s.alive}:${s.tmux}:${s.processTitle}:${s.cols}x${s.rows}:${s.exitCode ?? ''}`)
+      .join('\n')}`;
+    if (key === this._lastSessionListKey) return;
+    this._lastSessionListKey = key;
+
     this.el.sessionList.innerHTML = '';
     for (const session of this.sessions) {
       const li = document.createElement('li');
@@ -1751,7 +1907,9 @@ class ZTermApp {
     this.el.drawer.classList.remove('open');
     this.el.drawerBackdrop.classList.remove('open');
     this.el.drawer.setAttribute('aria-hidden', 'true');
-    this.focusActiveTerminal();
+    if (!this.isCoarsePointer()) {
+      this.focusActiveTerminal();
+    }
   }
 
   updateScrollBottomButton(rt) {

@@ -17,8 +17,23 @@ class ScrollbackModes {
     this.controlString = '';
   }
 
+  clone() {
+    const copy = new ScrollbackModes();
+    copy.applicationCursor = this.applicationCursor;
+    copy.alternateBuffer = this.alternateBuffer;
+    copy.mouseProtocol = this.mouseProtocol;
+    copy.mouseEncoding = this.mouseEncoding;
+    copy.pending = this.pending;
+    copy.controlString = this.controlString;
+    return copy;
+  }
+
   consume(text) {
     for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (!this.pending && !this.controlString && code !== 0x1b && (code < 0x90 || code > 0x9f)) {
+        continue;
+      }
       const char = text[i];
       if (char === ESC) {
         this.controlString = '';
@@ -136,10 +151,25 @@ export class ScrollbackBuffer {
     return this._read(this.length);
   }
 
-  replaySince(seq, since) {
+  replaySince(seq, since, maxChars) {
     const startSeq = seq - this.length;
     if (Number.isSafeInteger(since) && since >= startSeq && since <= seq) {
       return { seq, scrollbackStartSeq: since, scrollback: this._read(seq - since, since - startSeq) };
+    }
+    if (Number.isSafeInteger(maxChars) && maxChars > 0 && maxChars < this.length) {
+      let skip = this.length - maxChars;
+      const firstCode = this._read(1, skip).charCodeAt(0);
+      if (firstCode >= 0xdc00 && firstCode <= 0xdfff && skip + 1 < this.length) {
+        skip += 1;
+      }
+      const modes = this.modes ? this.modes.clone() : new ScrollbackModes();
+      modes.consume(this._read(skip));
+      return {
+        seq,
+        scrollbackStartSeq: startSeq + skip,
+        scrollback: this._read(this.length - skip, skip),
+        scrollbackPrefix: modes.replayPrefix(),
+      };
     }
     return { seq, scrollbackStartSeq: startSeq, scrollback: this.snapshot(), scrollbackPrefix: this.prefix };
   }

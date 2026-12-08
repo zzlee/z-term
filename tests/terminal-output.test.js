@@ -60,3 +60,15 @@ test('reconnect replays only missing output and resets in order when history has
   assert.equal(currentLine(term), 'fresh+live');
   assert.equal(rt.lastSeq, 40);
 });
+
+test('snapshot init resets already-initialized terminal even when seq matches lastSeq', async (t) => {
+  const term = new xterm.Terminal({ allowProposedApi: true });
+  t.after(() => term.dispose());
+  const rt = { term };
+  applyTerminalOutput(rt, { type: 'init', scrollback: 'old-stuff', seq: 9, scrollbackStartSeq: 0 });
+  applyTerminalOutput(rt, { type: 'init', snapshot: true, scrollback: 'snap-view', seq: 9, scrollbackStartSeq: 9 });
+  applyTerminalOutput(rt, { type: 'output', data: '+tail', seq: 14 });
+  await flush(term);
+  assert.equal(currentLine(term), 'snap-view+tail');
+  assert.equal(rt.lastSeq, 14);
+});

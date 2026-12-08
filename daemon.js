@@ -6,9 +6,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { ScrollbackBuffer } from './src/scrollback.js';
+import { TerminalSnapshot } from './src/terminal-snapshot.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const MAX_SCROLLBACK_CHARS = 512 * 1024;
+const DAEMON_SNAPSHOT_SCROLLBACK = 2000;
+const OUTPUT_COALESCE_MS = 8;
+const OUTPUT_COALESCE_MAX_CHARS = 16 * 1024;
 
 export function getDefaultSocketPath() {
   return (
@@ -95,6 +99,53 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   function recordOutput(session, chunk) {
     session.seq += chunk.length;
     session.scrollback.append(chunk);
+    session.snapshot?.write(chunk);
+  }
+
+  function flushSessionOutput(session) {
+    if (session.outputFlushTimer) {
+      clearTimeout(session.outputFlushTimer);
+      session.outputFlushTimer = null;
+    }
+    if (!session.pendingOutput) return;
+    const data = session.pendingOutput;
+    const seq = session.pendingOutputSeq;
+    session.pendingOutput = '';
+    session.pendingOutputSeq = 0;
+    session.lastBroadcastAt = Date.now();
+    broadcastEvent({
+      event: 'output',
+      sessionId: session.id,
+      data,
+      seq,
+    });
+  }
+
+  function queueSessionOutput(session, chunk) {
+    const now = Date.now();
+    if (!session.pendingOutput && now - session.lastBroadcastAt >= OUTPUT_COALESCE_MS) {
+      session.lastBroadcastAt = now;
+      broadcastEvent({
+        event: 'output',
+        sessionId: session.id,
+        data: chunk,
+        seq: session.seq,
+      });
+      return;
+    }
+
+    session.pendingOutput += chunk;
+    session.pendingOutputSeq = session.seq;
+    if (session.pendingOutput.length >= OUTPUT_COALESCE_MAX_CHARS) {
+      flushSessionOutput(session);
+      return;
+    }
+    if (!session.outputFlushTimer) {
+      session.outputFlushTimer = setTimeout(() => {
+        session.outputFlushTimer = null;
+        flushSessionOutput(session);
+      }, OUTPUT_COALESCE_MS);
+    }
   }
 
   function spawnSessionPty(session) {
@@ -126,16 +177,12 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       if (session.pty !== ptyProcess) return;
       session.lastActivityAt = Date.now();
       recordOutput(session, data);
-      broadcastEvent({
-        event: 'output',
-        sessionId: session.id,
-        data,
-        seq: session.seq,
-      });
+      queueSessionOutput(session, data);
     });
 
     ptyProcess.onExit(({ exitCode, signal }) => {
       if (session.pty !== ptyProcess || !sessions.has(session.id)) return;
+      flushSessionOutput(session);
       session.pty = null;
       const code = exitCode ?? 0;
       const sig = signal ?? null;
@@ -145,6 +192,8 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         session.alive = false;
         session.exitCode = 0;
         session.signal = null;
+        session.snapshot?.dispose();
+        session.snapshot = null;
         broadcastEvent({
           event: 'exit',
           sessionId: session.id,
@@ -206,7 +255,16 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       exitCode: null,
       signal: null,
       scrollback: new ScrollbackBuffer(MAX_SCROLLBACK_CHARS),
+      snapshot: new TerminalSnapshot({
+        cols: safeCols,
+        rows: safeRows,
+        scrollback: DAEMON_SNAPSHOT_SCROLLBACK,
+      }),
       seq: 0,
+      pendingOutput: '',
+      pendingOutputSeq: 0,
+      outputFlushTimer: null,
+      lastBroadcastAt: 0,
       pty: null,
     };
 
@@ -259,10 +317,68 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       case 'get': {
         const session = sessions.get(msg.sessionId);
         if (!session) return reply({ ok: false, error: 'Session not found' });
+        flushSessionOutput(session);
+        const startSeq = session.seq - session.scrollback.length;
+        const hasValidSince =
+          Number.isSafeInteger(msg.since) && msg.since >= startSeq && msg.since <= session.seq;
+        if (!hasValidSince && msg.snapshot === true && session.snapshot) {
+          const snapshotSeq = session.seq;
+          (async () => {
+            try {
+              const serialized = await session.snapshot.serialize({
+                scrollbackLines: msg.scrollbackLines,
+                rebuildSource: () => ({
+                  prefix: session.scrollback.prefix,
+                  data: session.scrollback.snapshot(),
+                }),
+              });
+              if (!sessions.has(msg.sessionId)) {
+                return reply({ ok: false, error: 'Session not found' });
+              }
+              flushSessionOutput(session);
+              if (session.seq > snapshotSeq) {
+                const delta = session.scrollback.replaySince(session.seq, snapshotSeq);
+                if (delta.scrollbackStartSeq === snapshotSeq) {
+                  return reply({
+                    ok: true,
+                    session: serializeSession(session),
+                    snapshot: true,
+                    seq: session.seq,
+                    scrollbackStartSeq: session.seq,
+                    scrollback: serialized + delta.scrollback,
+                  });
+                }
+                return reply({
+                  ok: true,
+                  session: serializeSession(session),
+                  ...session.scrollback.replaySince(session.seq, undefined, msg.maxChars),
+                });
+              }
+              return reply({
+                ok: true,
+                session: serializeSession(session),
+                snapshot: true,
+                seq: session.seq,
+                scrollbackStartSeq: session.seq,
+                scrollback: serialized,
+              });
+            } catch {
+              if (!sessions.has(msg.sessionId)) {
+                return reply({ ok: false, error: 'Session not found' });
+              }
+              return reply({
+                ok: true,
+                session: serializeSession(session),
+                ...session.scrollback.replaySince(session.seq, msg.since, msg.maxChars),
+              });
+            }
+          })();
+          return;
+        }
         return reply({
           ok: true,
           session: serializeSession(session),
-          ...session.scrollback.replaySince(session.seq, msg.since),
+          ...session.scrollback.replaySince(session.seq, msg.since, msg.maxChars),
         });
       }
 
@@ -296,6 +412,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
           if (safeCols !== session.cols || safeRows !== session.rows) {
             session.cols = safeCols;
             session.rows = safeRows;
+            session.snapshot?.resize(safeCols, safeRows);
             try {
               session.pty.resize(safeCols, safeRows);
             } catch {
@@ -309,6 +426,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       case 'restart': {
         const session = sessions.get(msg.sessionId);
         if (!session) return reply({ ok: false, error: 'Session not found' });
+        flushSessionOutput(session);
         if (session.pty) {
           const oldPty = session.pty;
           session.pty = null;
@@ -336,6 +454,13 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       case 'kill': {
         const session = sessions.get(msg.sessionId);
         if (!session) return reply({ ok: false, error: 'Session not found' });
+        if (session.outputFlushTimer) {
+          clearTimeout(session.outputFlushTimer);
+          session.outputFlushTimer = null;
+        }
+        session.pendingOutput = '';
+        session.snapshot?.dispose();
+        session.snapshot = null;
         const oldPty = session.pty;
         session.pty = null;
         session.alive = false;
@@ -387,6 +512,13 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   const closeDaemon = () => {
     clearInterval(processPollInterval);
     for (const session of sessions.values()) {
+      if (session.outputFlushTimer) {
+        clearTimeout(session.outputFlushTimer);
+        session.outputFlushTimer = null;
+      }
+      session.pendingOutput = '';
+      session.snapshot?.dispose();
+      session.snapshot = null;
       if (session.pty) {
         try {
           session.pty.kill();

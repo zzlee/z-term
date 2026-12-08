@@ -1,0 +1,399 @@
+#!/bin/sh
+set -eu
+
+DEFAULT_ZTERM_HOME='__ZTERM_HOME__'
+if [ "$DEFAULT_ZTERM_HOME" = '__ZTERM_HOME__' ]; then
+  DEFAULT_ZTERM_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/z-term"
+fi
+
+ZTERM_HOME="${ZTERM_HOME:-$DEFAULT_ZTERM_HOME}"
+
+_orig_app="${ZTERM_APP_DIR-}"
+_orig_bin="${ZTERM_BIN_DIR-}"
+_orig_state="${ZTERM_STATE_DIR-}"
+_orig_sock="${ZTERM_DAEMON_SOCK-}"
+_orig_upload="${ZTERM_UPLOAD_DIR-}"
+_orig_node="${ZTERM_NODE_BIN-}"
+_orig_host="${ZTERM_HOST-}"
+_orig_port="${ZTERM_PORT-}"
+_orig_token="${ZTERM_TOKEN-__UNSET__}"
+_orig_repo="${ZTERM_REPO-}"
+_orig_ref="${ZTERM_REF-}"
+_orig_no_systemd="${ZTERM_NO_SYSTEMD-}"
+
+if [ -f "$ZTERM_HOME/env" ]; then
+  # shellcheck disable=SC1091
+  . "$ZTERM_HOME/env"
+fi
+
+[ -n "$_orig_app" ] && ZTERM_APP_DIR="$_orig_app"
+[ -n "$_orig_bin" ] && ZTERM_BIN_DIR="$_orig_bin"
+[ -n "$_orig_state" ] && ZTERM_STATE_DIR="$_orig_state"
+[ -n "$_orig_sock" ] && ZTERM_DAEMON_SOCK="$_orig_sock"
+[ -n "$_orig_upload" ] && ZTERM_UPLOAD_DIR="$_orig_upload"
+[ -n "$_orig_node" ] && ZTERM_NODE_BIN="$_orig_node"
+[ -n "$_orig_host" ] && ZTERM_HOST="$_orig_host"
+[ -n "$_orig_port" ] && ZTERM_PORT="$_orig_port"
+[ "$_orig_token" != "__UNSET__" ] && ZTERM_TOKEN="$_orig_token"
+[ -n "$_orig_repo" ] && ZTERM_REPO="$_orig_repo"
+[ -n "$_orig_ref" ] && ZTERM_REF="$_orig_ref"
+[ -n "$_orig_no_systemd" ] && ZTERM_NO_SYSTEMD="$_orig_no_systemd"
+
+ZTERM_APP_DIR="${ZTERM_APP_DIR:-$ZTERM_HOME/app}"
+ZTERM_BIN_DIR="${ZTERM_BIN_DIR:-$HOME/.local/bin}"
+ZTERM_STATE_DIR="${ZTERM_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/z-term}"
+ZTERM_DAEMON_SOCK="${ZTERM_DAEMON_SOCK:-$ZTERM_STATE_DIR/daemon.sock}"
+ZTERM_UPLOAD_DIR="${ZTERM_UPLOAD_DIR:-$ZTERM_STATE_DIR/uploads}"
+ZTERM_HOST="${ZTERM_HOST:-127.0.0.1}"
+ZTERM_PORT="${ZTERM_PORT:-7681}"
+ZTERM_TOKEN="${ZTERM_TOKEN:-}"
+ZTERM_REPO="${ZTERM_REPO:-zzlee/z-term}"
+ZTERM_REF="${ZTERM_REF:-main}"
+ZTERM_NO_SYSTEMD="${ZTERM_NO_SYSTEMD:-0}"
+
+if [ -z "${ZTERM_NODE_BIN:-}" ]; then
+  if [ -x "$ZTERM_HOME/runtime/envs/zterm/bin/node" ]; then
+    ZTERM_NODE_BIN="$ZTERM_HOME/runtime/envs/zterm/bin/node"
+  else
+    ZTERM_NODE_BIN="$(command -v node 2>/dev/null || true)"
+  fi
+fi
+
+PID_FILE="$ZTERM_STATE_DIR/z-term.pid"
+LOG_FILE="$ZTERM_STATE_DIR/z-term.log"
+
+systemd_unit_path() {
+  printf '%s/systemd/user/z-term.service\n' "${XDG_CONFIG_HOME:-$HOME/.config}"
+}
+
+use_systemd() {
+  [ "$ZTERM_NO_SYSTEMD" != "1" ] &&
+    [ -f "$(systemd_unit_path)" ] &&
+    command -v systemctl >/dev/null 2>&1 &&
+    systemctl --user show-environment >/dev/null 2>&1
+}
+
+health_host() {
+  first_host="${ZTERM_HOST%%,*}"
+  case "$first_host" in
+    ""|0.0.0.0|::) printf '127.0.0.1\n' ;;
+    *) printf '%s\n' "$first_host" ;;
+  esac
+}
+
+ensure_node() {
+  if [ -z "$ZTERM_NODE_BIN" ] || [ ! -x "$ZTERM_NODE_BIN" ]; then
+    printf 'Error: Node.js binary not found (checked ZTERM_NODE_BIN=%s)\n' "$ZTERM_NODE_BIN" >&2
+    exit 1
+  fi
+}
+
+ensure_dirs() {
+  mkdir -p "$ZTERM_STATE_DIR" "$ZTERM_UPLOAD_DIR"
+  chmod 700 "$ZTERM_STATE_DIR" "$ZTERM_UPLOAD_DIR" 2>/dev/null || true
+}
+
+short_sleep() {
+  sleep 0.1 2>/dev/null || sleep 1
+}
+
+read_pid() {
+  if [ -f "$PID_FILE" ]; then
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    case "$pid" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    if kill -0 "$pid" 2>/dev/null; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+    rm -f "$PID_FILE"
+  fi
+  return 1
+}
+
+fetch_health() {
+  ensure_node
+  ZTERM_TOKEN="$ZTERM_TOKEN" "$ZTERM_NODE_BIN" -e '
+    const url = process.argv[1];
+    const token = process.env.ZTERM_TOKEN || "";
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    fetch(url, { headers, signal: AbortSignal.timeout(1500) })
+      .then(async (r) => {
+        if (!r.ok) process.exit(1);
+        const data = await r.json();
+        process.stdout.write(JSON.stringify(data));
+      })
+      .catch(() => process.exit(1));
+  ' "http://$(health_host):${ZTERM_PORT}/api/health" 2>/dev/null
+}
+
+wait_healthy() {
+  i=0
+  while [ "$i" -lt 100 ]; do
+    if fetch_health >/dev/null 2>&1; then
+      return 0
+    fi
+    short_sleep
+    i=$((i + 1))
+  done
+  return 1
+}
+
+stop_daemon() {
+  [ -S "$ZTERM_DAEMON_SOCK" ] || return 0
+  [ -n "$ZTERM_NODE_BIN" ] && [ -x "$ZTERM_NODE_BIN" ] || return 0
+  dpid="$("$ZTERM_NODE_BIN" -e '
+    const net = require("node:net");
+    const sock = net.createConnection(process.argv[1]);
+    let buf = "";
+    const timer = setTimeout(() => process.exit(0), 1500);
+    sock.on("connect", () => sock.write(JSON.stringify({ id: 1, op: "ping" }) + "\n"));
+    sock.on("data", (c) => {
+      buf += c.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const msg = JSON.parse(buf.slice(0, nl));
+          if (msg.pid) process.stdout.write(String(msg.pid));
+        } catch {}
+        sock.destroy();
+        process.exit(0);
+      }
+    });
+    sock.on("error", () => { clearTimeout(timer); process.exit(0); });
+  ' "$ZTERM_DAEMON_SOCK" 2>/dev/null || true)"
+  if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+    kill "$dpid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 30 ] && kill -0 "$dpid" 2>/dev/null; do
+      short_sleep
+      i=$((i + 1))
+    done
+    if kill -0 "$dpid" 2>/dev/null; then
+      kill -9 "$dpid" 2>/dev/null || true
+    fi
+  fi
+}
+
+cmd_run() {
+  ensure_node
+  ensure_dirs
+  export ZTERM_DAEMON_SOCK ZTERM_UPLOAD_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN
+  exec "$ZTERM_NODE_BIN" "$ZTERM_APP_DIR/server.js" --host "$ZTERM_HOST" --port "$ZTERM_PORT" "$@"
+}
+
+cmd_start() {
+  ensure_node
+  ensure_dirs
+  if use_systemd; then
+    systemctl --user start z-term.service
+    if ! wait_healthy; then
+      printf 'z-term service started, but health check did not respond in time.\n' >&2
+      return 1
+    fi
+    printf 'z-term started (systemd) at http://%s:%s\n' "$(health_host)" "$ZTERM_PORT"
+    return 0
+  fi
+
+  if existing="$(read_pid)"; then
+    printf 'z-term is already running (pid %s) at http://%s:%s\n' "$existing" "$(health_host)" "$ZTERM_PORT"
+    return 0
+  fi
+
+  nohup "$0" run </dev/null >>"$LOG_FILE" 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" >"$PID_FILE"
+
+  if ! wait_healthy; then
+    printf 'Error: z-term failed to become healthy. Check logs: %s\n' "$LOG_FILE" >&2
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f "$PID_FILE"
+    fi
+    return 1
+  fi
+  printf 'z-term started (pid %s) at http://%s:%s\n' "$pid" "$(health_host)" "$ZTERM_PORT"
+}
+
+cmd_stop() {
+  stop_all=0
+  if [ "${1:-}" = "--all" ]; then
+    stop_all=1
+  fi
+
+  if use_systemd; then
+    systemctl --user stop z-term.service 2>/dev/null || true
+  fi
+
+  if pid="$(read_pid)"; then
+    kill "$pid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 30 ] && kill -0 "$pid" 2>/dev/null; do
+      short_sleep
+      i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+    printf 'z-term server stopped.\n'
+  else
+    rm -f "$PID_FILE"
+  fi
+
+  if [ "$stop_all" -eq 1 ]; then
+    stop_daemon
+    printf 'z-termd daemon stopped.\n'
+  fi
+}
+
+cmd_restart() {
+  stop_all=0
+  if [ "${1:-}" = "--all" ]; then
+    stop_all=1
+  fi
+
+  if use_systemd && [ "$stop_all" -eq 0 ]; then
+    systemctl --user restart z-term.service
+    wait_healthy
+    printf 'z-term restarted (systemd) at http://%s:%s\n' "$(health_host)" "$ZTERM_PORT"
+    return 0
+  fi
+
+  if [ "$stop_all" -eq 1 ]; then
+    cmd_stop --all
+  else
+    cmd_stop
+  fi
+  cmd_start
+}
+
+cmd_status() {
+  url="http://$(health_host):${ZTERM_PORT}"
+  running=0
+  mode="background"
+  pid_info=""
+
+  if use_systemd; then
+    mode="systemd"
+    if systemctl --user is-active --quiet z-term.service; then
+      running=1
+    fi
+  elif pid="$(read_pid)"; then
+    running=1
+    pid_info=" (pid $pid)"
+  fi
+
+  if health_json="$(fetch_health)"; then
+    running=1
+    sessions="$("$ZTERM_NODE_BIN" -e '
+      const d = JSON.parse(process.argv[1]);
+      process.stdout.write(String(d.sessions ?? 0));
+    ' "$health_json" 2>/dev/null || printf '?')"
+    printf 'z-term: running [%s%s]\nURL: %s\nSessions: %s\nDaemon socket: %s\n' \
+      "$mode" "$pid_info" "$url" "$sessions" "$ZTERM_DAEMON_SOCK"
+    return 0
+  fi
+
+  if [ "$running" -eq 1 ]; then
+    printf 'z-term: process running [%s%s], waiting on %s\n' "$mode" "$pid_info" "$url"
+    return 0
+  fi
+
+  printf 'z-term: stopped\n'
+  return 1
+}
+
+cmd_logs() {
+  if use_systemd; then
+    exec journalctl --user -u z-term.service -n 50 -f
+  fi
+  if [ ! -f "$LOG_FILE" ]; then
+    printf 'No log file yet at %s\n' "$LOG_FILE"
+    return 0
+  fi
+  exec tail -n 50 -f "$LOG_FILE"
+}
+
+cmd_update() {
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'Error: curl is required for update.\n' >&2
+    exit 1
+  fi
+  install_url="https://raw.githubusercontent.com/${ZTERM_REPO}/${ZTERM_REF}/install.sh"
+  export ZTERM_HOME ZTERM_BIN_DIR ZTERM_STATE_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN ZTERM_REPO ZTERM_REF ZTERM_NO_SYSTEMD
+  curl -fsSL "$install_url" | sh
+}
+
+cmd_uninstall() {
+  purge=0
+  if [ "${1:-}" = "--purge" ]; then
+    purge=1
+  fi
+
+  cmd_stop --all || true
+
+  unit_file="$(systemd_unit_path)"
+  if [ -f "$unit_file" ]; then
+    if [ "$ZTERM_NO_SYSTEMD" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl --user disable --now z-term.service 2>/dev/null || true
+    fi
+    rm -f "$unit_file"
+    if [ "$ZTERM_NO_SYSTEMD" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+      systemctl --user daemon-reload 2>/dev/null || true
+    fi
+  fi
+
+  rm -rf "$ZTERM_HOME"
+  rm -f "$ZTERM_BIN_DIR/z-term"
+
+  if [ "$purge" -eq 1 ]; then
+    rm -rf "$ZTERM_STATE_DIR"
+    printf 'z-term uninstalled and state directory purged (%s).\n' "$ZTERM_STATE_DIR"
+  else
+    printf 'z-term uninstalled (state preserved at %s; use --purge to remove).\n' "$ZTERM_STATE_DIR"
+  fi
+}
+
+cmd_help() {
+  cat <<'EOF'
+z-term — Termux-inspired WebUI terminal manager
+
+Usage:
+  z-term <command> [options]
+
+Commands:
+  start             Start z-term in the background (or via systemd user service)
+  stop [--all]      Stop the web server (--all also stops z-termd PTY daemon)
+  restart [--all]   Restart the web server (--all restarts z-termd too)
+  status            Show service status, URL, and active session count
+  logs              Follow service logs
+  run [args...]     Run z-term server in the foreground
+  update            Download and install the latest version
+  uninstall [--purge]  Remove z-term (--purge also deletes state and uploads)
+  help              Show this help message
+EOF
+}
+
+cmd="${1:-help}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+
+case "$cmd" in
+  run) cmd_run "$@" ;;
+  start) cmd_start "$@" ;;
+  stop) cmd_stop "$@" ;;
+  restart) cmd_restart "$@" ;;
+  status) cmd_status "$@" ;;
+  logs) cmd_logs "$@" ;;
+  update) cmd_update "$@" ;;
+  uninstall) cmd_uninstall "$@" ;;
+  help|-h|--help) cmd_help ;;
+  *)
+    printf 'Unknown command: %s\n\n' "$cmd" >&2
+    cmd_help >&2
+    exit 1
+    ;;
+esac

@@ -11,9 +11,41 @@ A Termux-inspired WebUI terminal emulator backed by real interactive PTY session
 - **Terminal Search, Scroll & Clipboard**: In-terminal find (`Ctrl+Shift+F`) with case/regex toggles, visible scrollbar + touch-drag scrolling (including alternate-screen TUIs like `less`, `vim`, `htop`, `tmux`), `Shift+PageUp`/`PageDown`/`Home`/`End`, floating `↓ Bottom` pill, clickable URLs, copy (`Ctrl+Shift+C`), and paste (`Ctrl+Shift+V`).
 - **Self-Contained Assets**: All `xterm.js` scripts and CSS are served locally from `node_modules`—no external CDN required.
 
-The browser keeps up to 20,000 scrollback lines per terminal. Large replays are parsed in chunks and batch scrollbar updates so xterm can yield to input and rendering. On reconnect, `z-termd` sends only the missing output if it still has the requested history. Resizing waits for the viewport to settle before reflowing history, and scrolling with text selected does not rebuild the clipboard text until copy is requested.
+The browser keeps up to 20,000 scrollback lines per terminal (5,000 on coarse-pointer touch devices). On initial open or when history has wrapped, `z-termd` sends a compact rendered screen snapshot (`@xterm/headless` + `@xterm/addon-serialize`) instead of replaying hundreds of KB of redundant TUI redraws; short reconnects still use `seq`-based delta replay. Large replays are parsed in chunks and batch scrollbar updates so xterm can yield to input and rendering, resizing waits for the viewport to settle before reflowing history, and scrolling with text selected does not rebuild the clipboard text until copy is requested.
 
 ## Quick Start
+
+### One-Line Install (Linux / macOS)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | sh
+```
+
+If Node.js >= 20 or build tools are not installed on Linux, `install.sh` automatically bootstraps an isolated Node.js 24 runtime under `~/.local/share/z-term/runtime` without `sudo`. When a user `systemd` session is available, it installs and starts `z-term.service`; otherwise it starts `z-term` in the background and installs the `z-term` CLI into `~/.local/bin/z-term`.
+
+Optional installer overrides:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | \
+  ZTERM_HOST=0.0.0.0 ZTERM_PORT=7681 ZTERM_TOKEN=my-secret sh
+```
+
+- `ZTERM_HOST` (default `127.0.0.1`), `ZTERM_PORT` (default `7681`), `ZTERM_TOKEN` (default empty)
+- `ZTERM_HOME` (default `~/.local/share/z-term`), `ZTERM_BIN_DIR` (default `~/.local/bin`), `ZTERM_STATE_DIR` (default `~/.local/state/z-term`)
+- `ZTERM_VERSION` (install a tagged release tarball), `ZTERM_NO_START=1` (install only), `ZTERM_NO_SYSTEMD=1` (skip systemd unit)
+
+Manage the installed service with `z-term`:
+
+```bash
+z-term status           # Check running state, URL, and active sessions
+z-term logs             # Follow server logs
+z-term restart          # Restart web server (keeps z-termd PTY sessions alive)
+z-term stop [--all]     # Stop web server (--all also stops z-termd)
+z-term update           # Upgrade in place via install.sh
+z-term uninstall        # Remove z-term (--purge also deletes state/uploads)
+```
+
+### Run from Source
 
 ```bash
 npm ci
@@ -22,7 +54,7 @@ npm start
 
 Open `http://127.0.0.1:7681` in your browser.
 
-For a fresh Ubuntu installation, see [Tailnet-only deployment (繁體中文)](docs/deploy-tailscale.md) for a no-`sudo`, no-app-token setup with Tailscale Serve.
+For a fresh Ubuntu installation with Tailscale Serve, see [Tailnet-only deployment (繁體中文)](docs/deploy-tailscale.md) for a no-`sudo`, no-app-token setup.
 
 ## CLI Options
 

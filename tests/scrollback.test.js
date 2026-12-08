@@ -66,3 +66,20 @@ test('eviction can finish an ANSI sequence split at the internal wrap point', ()
   assert.equal(scrollback.append('y'.repeat(10)), 10);
   assert.equal(scrollback.prefix, '\x1b[?1049h');
 });
+
+test('replaySince with maxChars returns bounded tail, preserves mode prefix, and avoids splitting surrogate pairs', () => {
+  const scrollback = new ScrollbackBuffer(64);
+  scrollback.append('\x1b[?1049;1000;1006h');
+  scrollback.append('abcdef😀ghij');
+  const seq = scrollback.length; // 18 + 6 + 2 + 4 = 30
+  // maxChars = 5 lands right on the low surrogate of '😀' (index 25 of 30 -> skip=25)
+  const res = scrollback.replaySince(seq, undefined, 5);
+  assert.equal(res.seq, seq);
+  assert.equal(res.scrollback, 'ghij');
+  assert.equal(res.scrollbackStartSeq, seq - res.scrollback.length);
+  assert.equal(res.scrollbackPrefix, '\x1b[?1049;1000;1006h');
+
+  const resFull = scrollback.replaySince(seq, undefined, 64);
+  assert.equal(resFull.scrollback.length, seq);
+  assert.equal(resFull.scrollbackStartSeq, 0);
+});

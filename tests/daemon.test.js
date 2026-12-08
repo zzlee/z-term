@@ -221,6 +221,39 @@ test('z-termd retains TUI input modes and monotonic seq across scrollback wrap',
     assert.equal(full.scrollback.length, 512 * 1024);
     assert.equal(full.scrollbackPrefix, init2.scrollbackPrefix);
     expired.close();
+
+    const capped = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}?maxChars=1024`);
+    const cappedInit = await waitForMessage(capped, (m) => m.type === 'init');
+    assert.ok(cappedInit.scrollback.length <= 1024 && cappedInit.scrollback.length > 0);
+    assert.equal(cappedInit.seq - cappedInit.scrollbackStartSeq, cappedInit.scrollback.length);
+    assert.equal(cappedInit.scrollbackPrefix, init2.scrollbackPrefix);
+    assert.ok(cappedInit.scrollback.includes('WRAP_DONE_999'));
+    capped.close();
+
+    const snapWs = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}?snapshot=1&scrollbackLines=50`);
+    const snapInit = await waitForMessage(snapWs, (m) => m.type === 'init');
+    assert.equal(snapInit.snapshot, true);
+    assert.equal(snapInit.seq, snapInit.scrollbackStartSeq);
+    assert.ok(snapInit.scrollback.length > 0 && snapInit.scrollback.length < 32 * 1024);
+    assert.ok(snapInit.scrollback.includes('WRAP_DONE_999'));
+    assert.ok(snapInit.scrollback.includes('\x1b[?1049h'));
+    assert.ok(snapInit.scrollback.includes('\x1b[?1003h'));
+    assert.ok(snapInit.scrollback.includes('\x1b[?1006h'));
+    snapWs.close();
+
+    const snapSince = snapInit.seq - 64;
+    const snapDeltaWs = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}?since=${snapSince}&snapshot=1`);
+    const snapDelta = await waitForMessage(snapDeltaWs, (m) => m.type === 'init');
+    assert.equal(snapDelta.snapshot, false);
+    assert.equal(snapDelta.scrollbackStartSeq, snapSince);
+    assert.equal(snapDelta.scrollback.length, snapDelta.seq - snapSince);
+    snapDeltaWs.close();
+
+    const snapExpiredWs = new WebSocket(`${srv.wsBaseUrl}/ws/term/${created.id}?since=0&snapshot=1`);
+    const snapExpired = await waitForMessage(snapExpiredWs, (m) => m.type === 'init');
+    assert.equal(snapExpired.snapshot, true);
+    assert.ok(snapExpired.scrollback.includes('WRAP_DONE_999'));
+    snapExpiredWs.close();
     ws2.close();
   } finally {
     if (srv) await srv.closeAll();
