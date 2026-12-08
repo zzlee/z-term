@@ -17,11 +17,25 @@ The browser keeps up to 20,000 scrollback lines per terminal (5,000 on coarse-po
 
 ### One-Line Install (Linux / macOS)
 
+Default install (on Linux with `systemd --user`, automatically installs and starts `~/.config/systemd/user/z-term.service`; otherwise starts in the background):
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | sh
 ```
 
-If Node.js >= 20 or build tools are not installed on Linux, `install.sh` automatically bootstraps an isolated Node.js 24 runtime under `~/.local/share/z-term/runtime` without `sudo`. When a user `systemd` session is available, it installs and starts `z-term.service`; otherwise it starts `z-term` in the background and installs the `z-term` CLI into `~/.local/bin/z-term`.
+Install CLI only without creating a systemd service or starting automatically (`z-term start` / `z-term run` later):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | ZTERM_NO_START=1 sh
+```
+
+Install and start in the background without creating a systemd service (manual CLI mode):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | ZTERM_NO_SYSTEMD=1 sh
+```
+
+If Node.js >= 20 or build tools are not installed on Linux, `install.sh` automatically bootstraps an isolated Node.js 24 runtime under `~/.local/share/z-term/runtime` without `sudo` and installs the `z-term` CLI into `~/.local/bin/z-term`.
 
 Optional installer overrides:
 
@@ -32,11 +46,13 @@ curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | \
 
 - `ZTERM_HOST` (default `127.0.0.1`), `ZTERM_PORT` (default `7681`), `ZTERM_TOKEN` (default empty)
 - `ZTERM_HOME` (default `~/.local/share/z-term`), `ZTERM_BIN_DIR` (default `~/.local/bin`), `ZTERM_STATE_DIR` (default `~/.local/state/z-term`)
-- `ZTERM_VERSION` (install a tagged release tarball), `ZTERM_NO_START=1` (install only), `ZTERM_NO_SYSTEMD=1` (skip systemd unit)
+- `ZTERM_VERSION` (install a tagged release tarball), `ZTERM_NO_START=1` (install only, no service/start), `ZTERM_NO_SYSTEMD=1` (skip systemd unit)
 
 Manage the installed service with `z-term`:
 
 ```bash
+z-term start            # Start z-term in the background (or via systemd)
+z-term run              # Run z-term server in the foreground
 z-term status           # Check running state, URL, and active sessions
 z-term logs             # Follow server logs
 z-term restart          # Restart web server (keeps z-termd PTY sessions alive)

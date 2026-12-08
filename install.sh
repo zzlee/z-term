@@ -262,6 +262,7 @@ ENV_FILE="$ZTERM_HOME/env"
   printf 'ZTERM_TOKEN=%s\n' "$(sh_quote "$ZTERM_TOKEN")"
   printf 'ZTERM_REPO=%s\n' "$(sh_quote "$ZTERM_REPO")"
   printf 'ZTERM_REF=%s\n' "$(sh_quote "$ZTERM_REF")"
+  printf 'ZTERM_NO_SYSTEMD=%s\n' "$(sh_quote "$ZTERM_NO_SYSTEMD")"
 } >"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
