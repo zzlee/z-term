@@ -244,20 +244,21 @@ export function createAppServer({
     failedAuthByIp.delete(ip);
   }
 
-  // Serve bundled xterm.js ESM assets locally (works offline / LAN without CDN)
+  // Serve bundled xterm.js ESM assets locally (works offline / LAN without CDN).
+  // Pass { root: __dirname } so dotfile segments above __dirname (e.g. ~/.local) are not rejected.
   const xtermVendor = {
-    '/vendor/xterm/xterm.mjs': path.join(__dirname, 'node_modules/@xterm/xterm/lib/xterm.mjs'),
-    '/vendor/xterm/xterm.css': path.join(__dirname, 'node_modules/@xterm/xterm/css/xterm.css'),
-    '/vendor/xterm/addon-fit.mjs': path.join(__dirname, 'node_modules/@xterm/addon-fit/lib/addon-fit.mjs'),
-    '/vendor/xterm/addon-search.mjs': path.join(__dirname, 'node_modules/@xterm/addon-search/lib/addon-search.mjs'),
-    '/vendor/xterm/addon-web-links.mjs': path.join(__dirname, 'node_modules/@xterm/addon-web-links/lib/addon-web-links.mjs'),
-    '/vendor/xterm/addon-unicode11.mjs': path.join(__dirname, 'node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs'),
-    '/vendor/xterm/addon-webgl.mjs': path.join(__dirname, 'node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs'),
+    '/vendor/xterm/xterm.mjs': 'node_modules/@xterm/xterm/lib/xterm.mjs',
+    '/vendor/xterm/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
+    '/vendor/xterm/addon-fit.mjs': 'node_modules/@xterm/addon-fit/lib/addon-fit.mjs',
+    '/vendor/xterm/addon-search.mjs': 'node_modules/@xterm/addon-search/lib/addon-search.mjs',
+    '/vendor/xterm/addon-web-links.mjs': 'node_modules/@xterm/addon-web-links/lib/addon-web-links.mjs',
+    '/vendor/xterm/addon-unicode11.mjs': 'node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs',
+    '/vendor/xterm/addon-webgl.mjs': 'node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs',
   };
 
-  for (const [routePath, filePath] of Object.entries(xtermVendor)) {
+  for (const [routePath, relPath] of Object.entries(xtermVendor)) {
     app.get(routePath, (_req, res) => {
-      res.sendFile(filePath);
+      res.sendFile(relPath, { root: __dirname });
     });
   }
 

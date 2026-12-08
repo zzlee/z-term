@@ -33,7 +33,7 @@ test('shell scripts pass POSIX sh -n syntax checks', async () => {
 test('release tarball installs, starts, restarts, stops, and uninstalls cleanly', async (t) => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-install-test-'));
   const distDir = path.join(tmpDir, 'dist');
-  const ztermHome = path.join(tmpDir, 'share-zterm');
+  const ztermHome = path.join(tmpDir, '.local', 'share', 'z-term');
   const binDir = path.join(tmpDir, 'bin');
   const stateDir = path.join(tmpDir, 'state');
   const cliPath = path.join(binDir, 'z-term');
@@ -83,8 +83,13 @@ test('release tarball installs, starts, restarts, stops, and uninstalls cleanly'
   assert.ok(existsSync(path.join(ztermHome, 'env')));
   assert.ok(existsSync(path.join(ztermHome, 'app', 'server.js')));
 
-  // 3. Verify health endpoint respects token and daemon is active
+  // 3. Verify health endpoint and static/vendor assets under a dotfile install path
   const baseUrl = `http://127.0.0.1:${port}`;
+  for (const assetPath of ['/', '/app.js', '/vendor/xterm/xterm.mjs', '/vendor/xterm/xterm.css']) {
+    const assetRes = await fetch(`${baseUrl}${assetPath}`);
+    assert.equal(assetRes.status, 200, `expected 200 for ${assetPath}`);
+  }
+
   const unauthRes = await fetch(`${baseUrl}/api/health`);
   assert.equal(unauthRes.status, 401);
 
