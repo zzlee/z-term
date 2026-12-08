@@ -1,6 +1,19 @@
 // xterm yields between writes, not inside a single large parser input.
 const WRITE_CHUNK_SIZE = 16 * 1024;
 
+// Parser-generated terminal query/focus replies (DA1/DA2/DA3, DSR/CPR, DECRPM,
+// XTWINOPS, OSC 4/10/11/12 color reports, XTGETTCAP/XTVERSION, Focus In/Out).
+const TERMINAL_QUERY_RESPONSE_RE =
+  /^(?:\x1b\[(?:[?>=][\d;]*c|\??\d+(?:;\d+)*[nR]|\??\d+(?:;\d+)*\$y|[468];[\d;]*t|[IO])|\x1b\](?:4;\d+|1[012]);rgb:[0-9a-fA-F/]+(?:\x07|\x1b\\)|\x1bP(?:[01]\+r[0-9a-fA-F=;]*|>\|[^\x1b]*)\x1b\\)+$/;
+
+export function isTerminalQueryResponse(data) {
+  return typeof data === 'string' && data.length > 0 && TERMINAL_QUERY_RESPONSE_RE.test(data);
+}
+
+export function shouldSuppressTerminalInput(rt, data) {
+  return Boolean((rt?.replaying ?? 0) > 0 && isTerminalQueryResponse(data));
+}
+
 function writeInChunks(term, text) {
   for (let start = 0; start < text.length; start += WRITE_CHUNK_SIZE) {
     term.write(text.slice(start, start + WRITE_CHUNK_SIZE));
@@ -42,16 +55,16 @@ function writeReplay(rt, text, prefix = '') {
   if (text.length > WRITE_CHUNK_SIZE) rt.replayViewport ??= deferReplayViewportSync(rt);
   const replay = rt.replayViewport;
   if (replay) replay.pending++;
+  rt.replaying = (rt.replaying ?? 0) + 1;
   writeInChunks(rt.term, prefix);
   writeInChunks(rt.term, text);
-  if (replay) {
-    rt.term.write('', () => {
-      if (--replay.pending === 0) {
-        replay.restore();
-        rt.replayViewport = null;
-      }
-    });
-  }
+  rt.term.write('', () => {
+    rt.replaying = Math.max(0, (rt.replaying ?? 1) - 1);
+    if (replay && --replay.pending === 0) {
+      replay.restore();
+      rt.replayViewport = null;
+    }
+  });
 }
 
 export function applyTerminalOutput(rt, msg) {

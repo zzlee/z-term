@@ -7,7 +7,7 @@ import { WebglAddon } from '/vendor/xterm/addon-webgl.mjs';
 import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
-import { applyTerminalOutput } from './terminal-output.js';
+import { applyTerminalOutput, shouldSuppressTerminalInput } from './terminal-output.js';
 import {
   DEFAULT_SHORTCUTS, MODIFIER_COMBINATIONS, findShortcut, formatShortcut, shortcutFromEvent,
 } from './shortcuts.js';
@@ -673,6 +673,7 @@ class ZTermApp {
     term.attachCustomKeyEventHandler((event) => this.handleTerminalShortcut(event, rt));
 
     term.onData((data) => {
+      if (shouldSuppressTerminalInput(rt, data)) return;
       const payload = this.applyStickyModifiers(data);
       this.sendInput(rt, payload);
     });
