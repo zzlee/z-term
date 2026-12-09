@@ -71,7 +71,7 @@ test('release tarball installs, starts, restarts, stops, and uninstalls cleanly'
     { cwd: ROOT_DIR }
   );
 
-  const osSlug = process.platform === 'darwin' ? 'darwin' : 'linux';
+  const osSlug = 'linux';
   const archSlug = process.arch === 'arm64' ? 'arm64' : 'x64';
   const archivePath = path.join(distDir, `z-term-${osSlug}-${archSlug}.tar.gz`);
   const standaloneGuiPath = path.join(distDir, `z-term-gui-${osSlug}-${archSlug}`);

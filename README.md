@@ -16,7 +16,7 @@ The browser keeps up to 20,000 scrollback lines per terminal (5,000 on coarse-po
 
 ## Quick Start
 
-### One-Line Install (Linux / macOS)
+### One-Line Install (Linux)
 
 Default install (on Linux with `systemd --user`, automatically installs and starts `~/.config/systemd/user/z-term.service`; otherwise starts in the background):
 

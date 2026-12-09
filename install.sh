@@ -35,7 +35,6 @@ sh_quote() {
 uname_s="$(uname -s)"
 case "$uname_s" in
   Linux) OS=linux ;;
-  Darwin) OS=darwin ;;
   *) fail "Unsupported operating system: $uname_s" ;;
 esac
 
@@ -217,7 +216,7 @@ else
   if [ -n "$NODE_BIN" ] && command -v npm >/dev/null 2>&1 && has_build_tools; then
     log "Installing production dependencies with system Node.js ($NODE_BIN)..."
     (cd "$SRC_DIR" && npm ci --omit=dev)
-  elif [ "$OS" = "linux" ]; then
+  else
     bootstrap_micromamba_runtime
     NODE_BIN="$ZTERM_HOME/runtime/envs/zterm/bin/node"
     NPM_BIN="$ZTERM_HOME/runtime/envs/zterm/bin/npm"
@@ -228,8 +227,6 @@ else
         npm_package_config_node_gyp_nodedir="$ZTERM_HOME/runtime/envs/zterm" \
         "$NPM_BIN" ci --omit=dev
     )
-  else
-    fail "Node.js >= 20, npm, and Xcode Command Line Tools are required on macOS."
   fi
 
   node_pty_ok "$NODE_BIN" "$SRC_DIR" || fail "node-pty failed native verification after installation."

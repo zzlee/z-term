@@ -48,7 +48,6 @@ done
 uname_s="$(uname -s)"
 case "$uname_s" in
   Linux) OS=linux ;;
-  Darwin) OS=darwin ;;
   *)
     printf 'Unsupported OS: %s\n' "$uname_s" >&2
     exit 1
@@ -118,7 +117,6 @@ if [ "$REUSE_NODE_MODULES" -eq 1 ] && [ -d "$ROOT_DIR/node_modules" ]; then
 else
   (cd "$STAGE_DIR" && npm ci --omit=dev)
 fi
-chmod +x "$STAGE_DIR"/node_modules/node-pty/prebuilds/darwin-*/spawn-helper 2>/dev/null || true
 
 cat >"$STAGE_DIR/.zterm-release" <<EOF
 VERSION=$VERSION
