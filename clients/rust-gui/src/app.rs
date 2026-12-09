@@ -1119,6 +1119,33 @@ impl ZTermGuiApp {
         }
     }
 
+    fn reset_and_reconnect_backend(&mut self) {
+        self.events_connected = false;
+        self.client.shutdown_all();
+        self.runtimes.clear();
+        self.sessions.clear();
+        self.active_session_id = None;
+        self.search_matches.clear();
+        self.search_idx = None;
+        self.client
+            .update_credentials(self.config.server_url.clone(), self.config.token.clone());
+        self.client.fetch_sessions();
+        self.client.start_events_loop();
+    }
+
+    fn switch_server(&mut self, new_url: String) {
+        let normalized = GuiConfig::normalize_url(&new_url);
+        if normalized.is_empty() || normalized == self.config.server_url {
+            return;
+        }
+        self.config.server_url = normalized.clone();
+        self.config.record_server(&normalized);
+        let _ = self.config.save();
+        self.reset_and_reconnect_backend();
+        let msg = format!("{}: {}", self.tr().toast_switching_server, normalized);
+        self.show_toast(msg);
+    }
+
     fn draw_topbar(&mut self, ctx: &Context) {
         if self.config.minimal_bar {
             return;
@@ -1184,12 +1211,52 @@ impl ZTermGuiApp {
                         ui.label(RichText::new(tr.no_sessions).color(p.ui_muted));
                     }
 
+                    let current_norm = GuiConfig::normalize_url(&self.config.server_url);
+                    let active_server_label = GuiConfig::compact_server_label(&self.config.server_url);
+                    let mut switch_server_to: Option<String> = None;
+                    let mut open_server_settings = false;
+                    let cb_resp = egui::ComboBox::from_id_salt("topbar_server_select")
+                        .width(190.0)
+                        .height(260.0)
+                        .truncate()
+                        .selected_text(
+                            RichText::new(format!("🖥 {active_server_label}"))
+                                .size(11.5)
+                                .color(p.ui_text),
+                        )
+                        .show_ui(ui, |ui| {
+                            for url in &self.config.recent_servers {
+                                let is_cur = GuiConfig::normalize_url(url) == current_norm;
+                                if ui.selectable_label(is_cur, url).clicked() && !is_cur {
+                                    switch_server_to = Some(url.clone());
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(tr.manage_servers).clicked() {
+                                open_server_settings = true;
+                            }
+                        });
+                    cb_resp.response.on_hover_text(format!(
+                        "{}\n{}",
+                        tr.server_switch_tip, self.config.server_url
+                    ));
+
                     let (dot_color, status_text) = if self.events_connected {
                         (p.ui_accent, tr.connected)
                     } else {
                         (Color32::from_rgb(0xef, 0x53, 0x50), tr.reconnecting)
                     };
                     ui.label(RichText::new(format!("● {status_text}")).size(11.0).color(dot_color));
+
+                    if let Some(url) = switch_server_to {
+                        self.switch_server(url);
+                    }
+                    if open_server_settings {
+                        self.settings_draft = self.config.clone();
+                        self.settings_tab = SettingsTab::General;
+                        self.recording_shortcut = None;
+                        self.settings_open = true;
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("⚙").on_hover_text(tr.settings).clicked() {
@@ -2079,16 +2146,7 @@ impl ZTermGuiApp {
                 self.apply_egui_visuals(ctx);
             }
             if server_changed {
-                self.client.shutdown_all();
-                self.runtimes.clear();
-                self.sessions.clear();
-                self.active_session_id = None;
-                self.client.update_credentials(
-                    self.config.server_url.clone(),
-                    self.config.token.clone(),
-                );
-                self.client.fetch_sessions();
-                self.client.start_events_loop();
+                self.reset_and_reconnect_backend();
             }
             self.recording_shortcut = None;
             self.settings_open = false;
@@ -2255,9 +2313,9 @@ impl eframe::App for ZTermGuiApp {
                 let bell_visual = self.config.bell == BellMode::Visual;
                 let copy_on_select = self.config.copy_on_select;
                 let mouse_mode = self.config.mouse_mode;
-                let has_focus = !self.settings_open
-                    && !self.auth_open
-                    && self.rename_target.is_none()
+                let modal_open =
+                    self.settings_open || self.auth_open || self.rename_target.is_some();
+                let has_focus = !modal_open
                     && !(self.search_open && ctx.memory(|m| m.focused().is_some()));
 
                 let mut pending_pty: Vec<String> = Vec::new();
@@ -2277,6 +2335,7 @@ impl eframe::App for ZTermGuiApp {
                         copy_on_select,
                         mouse_mode,
                         has_focus,
+                        modal_open,
                         &self.search_matches,
                         self.search_idx,
                         &self.ime_preedit,

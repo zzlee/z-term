@@ -66,6 +66,7 @@ pub fn render_terminal(
     copy_on_select: bool,
     mouse_mode: bool,
     has_focus: bool,
+    modal_open: bool,
     search_matches: &[SearchMatch],
     active_match_idx: Option<usize>,
     ime_preedit: &str,
@@ -132,10 +133,16 @@ pub fn render_terminal(
 
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()));
     let mods = ui.input(|i| i.modifiers);
+    if modal_open {
+        state.selecting = false;
+        state.dragging_scrollbar = false;
+        state.pressed_button = None;
+    }
+    let can_interact = !modal_open && !ui.ctx().memory(|m| m.any_popup_open());
 
     // Handle scrollbar drag
     if history_size > 0 {
-        if resp.drag_started_by(PointerButton::Primary) {
+        if can_interact && resp.hovered() && resp.drag_started_by(PointerButton::Primary) {
             if let Some(pos) = pointer_pos {
                 if sb_rect.expand(4.0).contains(pos) {
                     state.dragging_scrollbar = true;
@@ -160,8 +167,9 @@ pub fn render_terminal(
         state.dragging_scrollbar = false;
     }
 
-    // Hover cursor & mouse / selection interactions inside grid
-    let in_grid_ptr = pointer_pos.filter(|p| grid_rect.contains(*p) && !state.dragging_scrollbar);
+    // Hover cursor & mouse / selection interactions inside grid (blocked when modal/popup is open)
+    let in_grid_ptr = pointer_pos
+        .filter(|p| can_interact && resp.hovered() && grid_rect.contains(*p) && !state.dragging_scrollbar);
     let mouse_tracking = mouse_mode && mode_snapshot.intersects(TermMode::MOUSE_MODE) && !mods.shift;
 
     let pos_to_cell = |pos: Pos2| -> (usize, usize, Side) {
@@ -202,7 +210,7 @@ pub fn render_terminal(
 
     if !state.dragging_scrollbar {
         // Mouse wheel scrolling
-        if resp.hovered() {
+        if can_interact && resp.hovered() {
             let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll_y.abs() > 0.1 {
                 state.scroll_accum_y += scroll_y;
@@ -240,6 +248,7 @@ pub fn render_terminal(
         }
 
         // Pointer button press / move / release
+        let mut started_selection = false;
         if let Some(pos) = in_grid_ptr {
             let (col, row, side) = pos_to_cell(pos);
             let primary_pressed = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
@@ -302,10 +311,23 @@ pub fn render_terminal(
                         };
                         engine.start_selection(col, row, side, sel_ty);
                         state.selecting = true;
+                        started_selection = true;
                     }
-                } else if state.selecting && ui.input(|i| i.pointer.primary_down()) {
-                    engine.update_selection(col, row, side);
                 }
+            }
+        }
+
+        // Continue an active drag selection smoothly even near grid edges
+        if !mouse_tracking
+            && !started_selection
+            && !modal_open
+            && state.selecting
+            && ui.input(|i| i.pointer.primary_down())
+        {
+            if let Some(pos) = pointer_pos {
+                let clamped = grid_rect.clamp(pos);
+                let (col, row, side) = pos_to_cell(clamped);
+                engine.update_selection(col, row, side);
             }
         }
 
@@ -672,7 +694,7 @@ pub fn render_terminal(
     }
 
     // Right-click context menu when TUI mouse tracking is not capturing clicks
-    if !mouse_tracking {
+    if !mouse_tracking && !modal_open {
         let has_sel = engine.has_selection();
         resp.context_menu(|ui| {
             if ui

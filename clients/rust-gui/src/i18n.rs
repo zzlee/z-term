@@ -124,6 +124,9 @@ pub struct Strings {
     pub toast_saved: &'static str,
     pub toast_uploading: &'static str,
     pub toast_picker_missing: &'static str,
+    pub manage_servers: &'static str,
+    pub server_switch_tip: &'static str,
+    pub toast_switching_server: &'static str,
 }
 
 const ZH_TW: Strings = Strings {
@@ -221,6 +224,9 @@ const ZH_TW: Strings = Strings {
     toast_saved: "設定已儲存",
     toast_uploading: "正在上傳至伺服器...",
     toast_picker_missing: "找不到檔案選擇器 (請安裝 zenity 或 kdialog)",
+    manage_servers: "⚙ 管理伺服器...",
+    server_switch_tip: "快速切換 z-term 伺服器",
+    toast_switching_server: "正在切換伺服器",
 };
 
 const EN: Strings = Strings {
@@ -318,6 +324,9 @@ const EN: Strings = Strings {
     toast_saved: "Settings saved",
     toast_uploading: "Uploading to server...",
     toast_picker_missing: "No file picker found (install zenity or kdialog)",
+    manage_servers: "⚙ Manage servers...",
+    server_switch_tip: "Switch z-term server",
+    toast_switching_server: "Switching server",
 };
 
 pub fn strings(lang: Lang) -> &'static Strings {

@@ -395,6 +395,17 @@ impl GuiConfig {
         url.trim().trim_end_matches('/').to_string()
     }
 
+    pub fn compact_server_label(url: &str) -> String {
+        let norm = Self::normalize_url(url);
+        if let Some(rest) = norm.strip_prefix("https://") {
+            rest.to_string()
+        } else if let Some(rest) = norm.strip_prefix("http://") {
+            rest.to_string()
+        } else {
+            norm
+        }
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::default();
@@ -519,5 +530,21 @@ mod tests {
         assert!(!cfg
             .recent_servers
             .contains(&"https://host-3.ts.net:7681".to_string()));
+    }
+
+    #[test]
+    fn compact_server_label_strips_scheme_and_trailing_slash() {
+        assert_eq!(
+            GuiConfig::compact_server_label("https://zzlee-ttu.taila06758.ts.net:7681/"),
+            "zzlee-ttu.taila06758.ts.net:7681"
+        );
+        assert_eq!(
+            GuiConfig::compact_server_label("http://127.0.0.1:7681"),
+            "127.0.0.1:7681"
+        );
+        assert_eq!(
+            GuiConfig::compact_server_label("  localhost:7681/ "),
+            "localhost:7681"
+        );
     }
 }
