@@ -1701,65 +1701,85 @@ impl ZTermGuiApp {
                                         GuiConfig::normalize_url(&self.settings_draft.server_url);
                                     let mut picked_url: Option<String> = None;
                                     let mut remove_url: Option<String> = None;
-                                    egui::Frame::new()
-                                        .fill(p.ui_bg)
-                                        .stroke(Stroke::new(1.0, p.ui_border))
-                                        .corner_radius(4)
-                                        .inner_margin(egui::Margin::same(4))
-                                        .show(ui, |ui| {
-                                            ui.set_width(320.0);
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("recent_servers_scroll")
-                                                .max_height(110.0)
-                                                .min_scrolled_height(76.0)
-                                                .auto_shrink([false, true])
-                                                .scroll_bar_visibility(
-                                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                                                )
-                                                .show(ui, |ui| {
-                                                    for url in &self.settings_draft.recent_servers {
-                                                        let selected = GuiConfig::normalize_url(url)
-                                                            == active_norm;
-                                                        ui.push_id(url, |ui| {
-                                                            ui.horizontal(|ui| {
-                                                                let url_w =
-                                                                    (ui.available_width() - 28.0)
-                                                                        .max(120.0);
-                                                                let mut btn = egui::Button::new(
-                                                                    RichText::new(url)
-                                                                        .size(11.5)
-                                                                        .color(if selected {
-                                                                            p.ui_accent
+                                    ui.vertical(|ui| {
+                                        ui.set_min_width(320.0);
+                                        ui.set_max_width(320.0);
+                                        egui::Frame::new()
+                                            .fill(p.ui_bg)
+                                            .stroke(Stroke::new(1.0, p.ui_border))
+                                            .corner_radius(4)
+                                            .inner_margin(egui::Margin::same(4))
+                                            .show(ui, |ui| {
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("recent_servers_scroll")
+                                                    .max_height(104.0)
+                                                    .min_scrolled_height(72.0)
+                                                    .max_width(312.0)
+                                                    .auto_shrink([false, true])
+                                                    .scroll_bar_visibility(
+                                                        egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                                    )
+                                                    .show(ui, |ui| {
+                                                        ui.vertical(|ui| {
+                                                            ui.set_min_width(296.0);
+                                                            for url in
+                                                                &self.settings_draft.recent_servers
+                                                            {
+                                                                let selected =
+                                                                    GuiConfig::normalize_url(url)
+                                                                        == active_norm;
+                                                                ui.push_id(url, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        let url_w = 266.0;
+                                                                        let mut btn =
+                                                                            egui::Button::new(
+                                                                                RichText::new(url)
+                                                                                    .size(11.5)
+                                                                                    .color(
+                                                                                        if selected {
+                                                                                            p.ui_accent
+                                                                                        } else {
+                                                                                            p.ui_text
+                                                                                        },
+                                                                                    ),
+                                                                            )
+                                                                            .truncate();
+                                                                        btn = if selected {
+                                                                            btn.fill(
+                                                                                p.ui_surface_elevated,
+                                                                            )
+                                                                            .stroke(Stroke::new(
+                                                                                1.0,
+                                                                                p.ui_accent,
+                                                                            ))
                                                                         } else {
-                                                                            p.ui_text
-                                                                        }),
-                                                                )
-                                                                .truncate()
-                                                                .min_size(egui::vec2(url_w, 20.0));
-                                                                btn = if selected {
-                                                                    btn.fill(p.ui_surface_elevated)
-                                                                        .stroke(Stroke::new(
-                                                                            1.0,
-                                                                            p.ui_accent,
-                                                                        ))
-                                                                } else {
-                                                                    btn.frame(false)
-                                                                };
-                                                                if ui
-                                                                    .add_sized([url_w, 20.0], btn)
-                                                                    .on_hover_text(url)
-                                                                    .clicked()
-                                                                {
-                                                                    picked_url = Some(url.clone());
-                                                                }
-                                                                if ui.small_button("✕").clicked() {
-                                                                    remove_url = Some(url.clone());
-                                                                }
-                                                            });
+                                                                            btn.frame(false)
+                                                                        };
+                                                                        if ui
+                                                                            .add_sized(
+                                                                                [url_w, 22.0],
+                                                                                btn,
+                                                                            )
+                                                                            .on_hover_text(url)
+                                                                            .clicked()
+                                                                        {
+                                                                            picked_url =
+                                                                                Some(url.clone());
+                                                                        }
+                                                                        if ui
+                                                                            .small_button("✕")
+                                                                            .clicked()
+                                                                        {
+                                                                            remove_url =
+                                                                                Some(url.clone());
+                                                                        }
+                                                                    });
+                                                                });
+                                                            }
                                                         });
-                                                    }
-                                                });
-                                        });
+                                                    });
+                                            });
+                                    });
                                     if let Some(u) = picked_url {
                                         self.settings_draft.server_url = u;
                                     }
