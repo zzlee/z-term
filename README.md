@@ -82,7 +82,18 @@ For a fresh Ubuntu installation with Tailscale Serve, see [Tailnet-only deployme
 
 ### Native Ubuntu Desktop Client (`z-term-gui`, Rust)
 
-For the lowest latency on Ubuntu desktop, `install.sh` / `z-term update` automatically installs the prebuilt native Rust GPU-accelerated GUI client (`clients/rust-gui`, powered by `eframe` + `alacritty_terminal`) when running in a Linux desktop session (`DISPLAY` or `WAYLAND_DISPLAY` set) or when `ZTERM_INSTALL_GUI=1` is passed:
+For desktop clients connecting to a remote `z-term` server (no Node.js, server, or `systemd` service installed on the desktop), install `z-term-gui` standalone:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install-gui.sh | sh
+z-term-gui --url https://your-server.ts.net:7681
+```
+
+- Installs `~/.local/bin/z-term-gui` (and an application launcher entry under `~/.local/share/applications/z-term-gui.desktop`; pass `ZTERM_DESKTOP_ENTRY=0` to skip).
+- Optional overrides: `ZTERM_VERSION=v1.1.0`, `ZTERM_BIN_DIR`, or `ZTERM_UNINSTALL=1` to remove.
+- If `install-gui.sh` cannot find a prebuilt release binary on GitHub and `cargo` is installed locally, it automatically builds `clients/rust-gui` from source.
+
+Or update together with the server CLI via `install.sh` / `z-term update`:
 
 ```bash
 ZTERM_INSTALL_GUI=1 z-term update

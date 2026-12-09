@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile as execFileCb } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +25,7 @@ function getFreePort() {
 }
 
 test('shell scripts pass POSIX sh -n syntax checks', async () => {
-  for (const rel of ['install.sh', 'bin/z-term', 'scripts/build-release.sh']) {
+  for (const rel of ['install.sh', 'install-gui.sh', 'bin/z-term', 'scripts/build-release.sh']) {
     await execFile('sh', ['-n', path.join(ROOT_DIR, rel)]);
   }
 });
@@ -132,4 +132,51 @@ test('release tarball installs, starts, restarts, stops, and uninstalls cleanly'
   assert.equal(existsSync(path.join(binDir, 'z-term-gui')), false);
   assert.equal(existsSync(ztermHome), false);
   assert.equal(existsSync(stateDir), false);
+});
+
+test('install-gui.sh installs standalone z-term-gui without Node/server and uninstalls cleanly', async (t) => {
+  if (process.platform !== 'linux') return;
+
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-gui-only-test-'));
+  const binDir = path.join(tmpDir, 'bin');
+  const xdgDataHome = path.join(tmpDir, 'share');
+  const mockGuiSrc = path.join(tmpDir, 'mock-gui-src');
+  writeFileSync(mockGuiSrc, '#!/bin/sh\nprintf \'standalone-gui %s\\n\' "$*"\n');
+  chmodSync(mockGuiSrc, 0o755);
+
+  const env = {
+    ...process.env,
+    ZTERM_BIN_DIR: binDir,
+    XDG_DATA_HOME: xdgDataHome,
+    ZTERM_GUI_BIN: mockGuiSrc,
+  };
+
+  t.after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const installOut = await execFile('sh', [path.join(ROOT_DIR, 'install-gui.sh')], {
+    env,
+    timeout: 20_000,
+  });
+  assert.match(installOut.stdout, /Installed z-term-gui successfully/);
+
+  const installedGui = path.join(binDir, 'z-term-gui');
+  const desktopFile = path.join(xdgDataHome, 'applications', 'z-term-gui.desktop');
+  assert.ok(existsSync(installedGui));
+  assert.ok(existsSync(desktopFile));
+  assert.equal(existsSync(path.join(binDir, 'z-term')), false, 'must not install server CLI');
+  assert.equal(existsSync(path.join(xdgDataHome, 'z-term')), false, 'must not create z-term home');
+
+  const execOut = await execFile(installedGui, ['--url', 'http://127.0.0.1:7681']);
+  assert.match(execOut.stdout, /standalone-gui --url http:\/\/127\.0\.0\.1:7681/);
+
+  const desktopText = readFileSync(desktopFile, 'utf8');
+  assert.match(desktopText, new RegExp(`^Exec=${installedGui.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+
+  await execFile('sh', [path.join(ROOT_DIR, 'install-gui.sh')], {
+    env: { ...env, ZTERM_UNINSTALL: '1' },
+  });
+  assert.equal(existsSync(installedGui), false);
+  assert.equal(existsSync(desktopFile), false);
 });
