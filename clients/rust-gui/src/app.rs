@@ -1319,29 +1319,12 @@ impl ZTermGuiApp {
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let mut action_clicked = false;
-                                        if ui.small_button("✕").on_hover_text(tr.close).clicked() {
-                                            kill_req = Some(s.id.clone());
-                                            action_clicked = true;
-                                        }
-                                        if ui.small_button("✎").on_hover_text(tr.rename).clicked() {
-                                            rename_req = Some((s.id.clone(), s.name.clone()));
-                                            action_clicked = true;
-                                        }
-                                        if !s.alive
-                                            && ui
-                                                .small_button("↻")
-                                                .on_hover_text(tr.restart)
-                                                .clicked()
-                                        {
-                                            restart_req = Some(s.id.clone());
-                                            action_clicked = true;
-                                        }
-
+                                    ui.horizontal(|ui| {
+                                        let btns_w = if s.alive { 54.0 } else { 78.0 };
+                                        let info_w = (ui.available_width() - btns_w).max(60.0);
                                         let info_resp = ui
                                             .allocate_ui_with_layout(
-                                                egui::vec2(ui.available_width().max(40.0), 0.0),
+                                                egui::vec2(info_w, 0.0),
                                                 Layout::top_down(Align::LEFT),
                                                 |ui| {
                                                     ui.label(
@@ -1376,6 +1359,27 @@ impl ZTermGuiApp {
                                             .response
                                             .interact(egui::Sense::click())
                                             .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                        let mut action_clicked = false;
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.small_button("✕").on_hover_text(tr.close).clicked() {
+                                                kill_req = Some(s.id.clone());
+                                                action_clicked = true;
+                                            }
+                                            if ui.small_button("✎").on_hover_text(tr.rename).clicked() {
+                                                rename_req = Some((s.id.clone(), s.name.clone()));
+                                                action_clicked = true;
+                                            }
+                                            if !s.alive
+                                                && ui
+                                                    .small_button("↻")
+                                                    .on_hover_text(tr.restart)
+                                                    .clicked()
+                                            {
+                                                restart_req = Some(s.id.clone());
+                                                action_clicked = true;
+                                            }
+                                        });
 
                                         if !action_clicked && info_resp.clicked() {
                                             switch_to = Some(s.id.clone());
