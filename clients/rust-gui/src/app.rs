@@ -1270,6 +1270,14 @@ impl ZTermGuiApp {
         }
     }
 
+    fn chrome_allows_focus(&self, ctx: &Context) -> bool {
+        self.settings_open
+            || self.auth_open
+            || self.rename_target.is_some()
+            || self.search_open
+            || ctx.memory(|m| m.any_popup_open())
+    }
+
     fn draw_topbar(&mut self, ctx: &Context) {
         if self.config.minimal_bar {
             self.topbar_bottom_y = ctx.screen_rect().top();
@@ -1287,8 +1295,7 @@ impl ZTermGuiApp {
             .exact_height(38.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(RichText::new("☰").size(15.0))
+                    if chrome_button(ui, RichText::new("☰").size(15.0))
                         .on_hover_text(format!(
                             "{} ({})",
                             tr.toggle_sidebar_tip, self.config.shortcuts.toggle_sidebar
@@ -1325,7 +1332,7 @@ impl ZTermGuiApp {
                                 });
                             })
                             .response
-                            .interact(egui::Sense::click())
+                            .interact(egui::Sense::CLICK)
                             .on_hover_text(tr.toggle_sidebar_tip);
                         if pill_resp.clicked() {
                             self.toggle_sidebar();
@@ -1382,15 +1389,14 @@ impl ZTermGuiApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("⚙").on_hover_text(tr.settings).clicked() {
+                        if chrome_button(ui, "⚙").on_hover_text(tr.settings).clicked() {
                             self.settings_draft = self.config.clone();
                             self.settings_tab = SettingsTab::General;
                             self.recording_shortcut = None;
                             self.settings_open = true;
                         }
                         let extra_active = self.config.extra_keys_layout != ExtraKeysLayout::Hidden;
-                        if ui
-                            .selectable_label(extra_active, "⌨")
+                        if chrome_toggle(ui, extra_active, "⌨")
                             .on_hover_text(format!(
                                 "{} ({})",
                                 tr.extra_keys_tip, self.config.shortcuts.toggle_extra_keys
@@ -1399,36 +1405,31 @@ impl ZTermGuiApp {
                         {
                             self.toggle_extra_keys();
                         }
-                        if ui
-                            .button("A+")
+                        if chrome_button(ui, "A+")
                             .on_hover_text(format!("{} ({})", tr.zoom_in_tip, self.config.shortcuts.zoom_in))
                             .clicked()
                         {
                             self.adjust_font_size(1.0, false);
                         }
-                        if ui
-                            .button("A-")
+                        if chrome_button(ui, "A-")
                             .on_hover_text(format!("{} ({})", tr.zoom_out_tip, self.config.shortcuts.zoom_out))
                             .clicked()
                         {
                             self.adjust_font_size(-1.0, false);
                         }
-                        if ui
-                            .button(tr.upload)
+                        if chrome_button(ui, tr.upload)
                             .on_hover_text(tr.upload_tip)
                             .clicked()
                         {
                             self.open_file_picker();
                         }
-                        if ui
-                            .button(tr.paste)
+                        if chrome_button(ui, tr.paste)
                             .on_hover_text(self.config.shortcuts.paste.as_str())
                             .clicked()
                         {
                             self.paste_clipboard();
                         }
-                        if ui
-                            .selectable_label(self.search_open, tr.search)
+                        if chrome_toggle(ui, self.search_open, tr.search)
                             .on_hover_text(self.config.shortcuts.search.as_str())
                             .clicked()
                         {
@@ -1464,7 +1465,9 @@ impl ZTermGuiApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.config.minimal_bar
-                    && ui.small_button("⚙").on_hover_text(tr.settings).clicked()
+                    && chrome_small_button(ui, "⚙")
+                        .on_hover_text(tr.settings)
+                        .clicked()
                 {
                     self.settings_draft = self.config.clone();
                     self.settings_tab = SettingsTab::General;
@@ -1488,8 +1491,7 @@ impl ZTermGuiApp {
                 } else {
                     RichText::new(pin_label).size(10.5).color(p.ui_muted)
                 };
-                if ui
-                    .selectable_label(is_pinned, pin_text)
+                if chrome_toggle(ui, is_pinned, pin_text)
                     .on_hover_text(pin_tip)
                     .clicked()
                 {
@@ -1572,24 +1574,28 @@ impl ZTermGuiApp {
                                         .interact(
                                             info_resp.rect,
                                             ui.id().with("select_session"),
-                                            egui::Sense::click(),
+                                            egui::Sense::CLICK,
                                         )
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
 
                                     let mut action_clicked = false;
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.small_button("✕").on_hover_text(tr.close).clicked() {
+                                        if chrome_small_button(ui, "✕")
+                                            .on_hover_text(tr.close)
+                                            .clicked()
+                                        {
                                             kill_req = Some(s.id.clone());
                                             action_clicked = true;
                                         }
-                                        if ui.small_button("✎").on_hover_text(tr.rename).clicked()
+                                        if chrome_small_button(ui, "✎")
+                                            .on_hover_text(tr.rename)
+                                            .clicked()
                                         {
                                             rename_req = Some((s.id.clone(), s.name.clone()));
                                             action_clicked = true;
                                         }
                                         if !s.alive
-                                            && ui
-                                                .small_button("↻")
+                                            && chrome_small_button(ui, "↻")
                                                 .on_hover_text(tr.restart)
                                                 .clicked()
                                         {
@@ -1615,7 +1621,8 @@ impl ZTermGuiApp {
                     .add_sized(
                         [half, 32.0],
                         egui::Button::new(RichText::new(tr.new_session).color(Color32::BLACK))
-                            .fill(p.ui_accent),
+                            .fill(p.ui_accent)
+                            .sense(egui::Sense::CLICK),
                     )
                     .clicked()
                 {
@@ -1624,7 +1631,10 @@ impl ZTermGuiApp {
                     collapse_if_auto = true;
                 }
                 if ui
-                    .add_sized([half, 32.0], egui::Button::new(tr.failsafe))
+                    .add_sized(
+                        [half, 32.0],
+                        egui::Button::new(tr.failsafe).sense(egui::Sense::CLICK),
+                    )
                     .clicked()
                 {
                     self.client
@@ -1639,8 +1649,9 @@ impl ZTermGuiApp {
                 let extra_btn = if extra_active {
                     egui::Button::new(RichText::new(tr.extra_keys).color(p.ui_accent))
                         .stroke(Stroke::new(1.0, p.ui_accent))
+                        .sense(egui::Sense::CLICK)
                 } else {
-                    egui::Button::new(tr.extra_keys)
+                    egui::Button::new(tr.extra_keys).sense(egui::Sense::CLICK)
                 };
                 if ui
                     .add_sized([half, 28.0], extra_btn)
@@ -1650,7 +1661,10 @@ impl ZTermGuiApp {
                     self.toggle_extra_keys();
                 }
                 if ui
-                    .add_sized([half, 28.0], egui::Button::new(tr.settings))
+                    .add_sized(
+                        [half, 28.0],
+                        egui::Button::new(tr.settings).sense(egui::Sense::CLICK),
+                    )
                     .clicked()
                 {
                     self.settings_draft = self.config.clone();
@@ -2427,7 +2441,8 @@ impl ZTermGuiApp {
                             )
                             .fill(fill)
                             .stroke(Stroke::new(1.0, p.ui_border))
-                            .corner_radius(4);
+                            .corner_radius(4)
+                            .sense(egui::Sense::CLICK);
                             let resp = col_ui.add_sized([col_ui.available_width(), 26.0], btn);
                             if resp.clicked() {
                                 if let Some(m) = key_def.modifier {
@@ -2500,6 +2515,11 @@ impl eframe::App for ZTermGuiApp {
         }
 
         self.process_backend_events(ctx);
+        if !self.chrome_allows_focus(ctx) {
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
+        }
         self.handle_terminal_input(ctx);
 
         self.draw_topbar(ctx);
@@ -2627,7 +2647,10 @@ impl eframe::App for ZTermGuiApp {
                     );
                     ui.scope_builder(UiBuilder::new().max_rect(btn_rect), |ui| {
                         if ui
-                            .add_sized([30.0, 30.0], egui::Button::new("☰"))
+                            .add_sized(
+                                [30.0, 30.0],
+                                egui::Button::new("☰").sense(egui::Sense::CLICK),
+                            )
                             .on_hover_text(tr.toggle_sidebar_tip)
                             .clicked()
                         {
@@ -2685,10 +2708,10 @@ impl eframe::App for ZTermGuiApp {
                                             .size(12.0)
                                             .color(p.ui_muted),
                                         );
-                                        if ui.button(format!("↻ {}", tr.restart)).clicked() {
+                                        if chrome_button(ui, format!("↻ {}", tr.restart)).clicked() {
                                             restart_sid = Some(meta.id.clone());
                                         }
-                                        if ui.button(format!("✕ {}", tr.close)).clicked() {
+                                        if chrome_button(ui, format!("✕ {}", tr.close)).clicked() {
                                             kill_sid = Some(meta.id.clone());
                                         }
                                     });
@@ -2767,6 +2790,11 @@ impl eframe::App for ZTermGuiApp {
 
         self.draw_sidebar_overlay(ctx);
         self.draw_modals(ctx);
+        if !self.chrome_allows_focus(ctx) {
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
+        }
         if self.active_session_id.is_some() && self.events_connected {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -2791,4 +2819,25 @@ fn key_digit(key: Key) -> Option<u32> {
         Key::Num9 => Some(9),
         _ => None,
     }
+}
+
+fn chrome_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Button::new(text).sense(egui::Sense::CLICK))
+}
+
+fn chrome_small_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Button::new(text).small().sense(egui::Sense::CLICK))
+}
+
+fn chrome_toggle(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.add(
+        egui::Button::new(text)
+            .selected(selected)
+            .frame(selected)
+            .sense(egui::Sense::CLICK),
+    )
 }

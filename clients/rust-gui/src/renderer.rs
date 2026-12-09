@@ -75,7 +75,7 @@ pub fn render_terminal(
     send_pty: &mut impl FnMut(String),
 ) -> RenderOutput {
     let available = ui.available_rect_before_wrap();
-    let (resp, painter) = ui.allocate_painter(available.size(), Sense::click_and_drag());
+    let (resp, painter) = ui.allocate_painter(available.size(), Sense::CLICK | Sense::DRAG);
     let rect = resp.rect;
 
     painter.rect_filled(rect, 0.0, palette.term_bg);
@@ -687,7 +687,7 @@ pub fn render_terminal(
             ),
             pill_size,
         );
-        let pill_resp = ui.interact(pill_rect, ui.id().with("scroll-bottom"), Sense::click());
+        let pill_resp = ui.interact(pill_rect, ui.id().with("scroll-bottom"), Sense::CLICK);
         let bg = if pill_resp.hovered() {
             palette.ui_surface_elevated
         } else {
