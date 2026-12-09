@@ -144,6 +144,42 @@ fn slice_utf16_from(text: &str, utf16_offset: u64) -> &str {
     ""
 }
 
+fn sanitize_visible_wide_chars(term: &mut Term<TermEventProxy>) {
+    let screen_lines = term.screen_lines();
+    let cols = term.columns();
+    if cols == 0 {
+        return;
+    }
+    let grid = term.grid_mut();
+    for row in 0..screen_lines {
+        let line = Line(row as i32);
+        for col in 0..cols {
+            let orphaned_wide = grid[line][Column(col)].flags.contains(Flags::WIDE_CHAR)
+                && (col + 1 >= cols
+                    || !grid[line][Column(col + 1)]
+                        .flags
+                        .contains(Flags::WIDE_CHAR_SPACER));
+            if orphaned_wide {
+                grid[line][Column(col)].clear_wide();
+            }
+        }
+        for col in 0..cols {
+            let orphaned_spacer = grid[line][Column(col)]
+                .flags
+                .contains(Flags::WIDE_CHAR_SPACER)
+                && (col == 0
+                    || !grid[line][Column(col - 1)]
+                        .flags
+                        .contains(Flags::WIDE_CHAR));
+            if orphaned_spacer {
+                let cell = &mut grid[line][Column(col)];
+                cell.flags.remove(Flags::WIDE_CHAR_SPACER);
+                cell.c = ' ';
+            }
+        }
+    }
+}
+
 impl TerminalEngine {
     pub fn new(
         cols: usize,
@@ -238,6 +274,7 @@ impl TerminalEngine {
             return false;
         }
         inner.term.resize(TerminalSize { cols, rows });
+        sanitize_visible_wide_chars(&mut inner.term);
         true
     }
 
@@ -271,6 +308,7 @@ impl TerminalEngine {
                             inner.processor.advance(&mut inner.term, scrollback.as_bytes());
                         }
                         self.shared.replaying.store(false, Ordering::Release);
+                        sanitize_visible_wide_chars(&mut inner.term);
                     }
                     inner.last_seq = seq.unwrap_or_else(|| scrollback.encode_utf16().count() as u64);
                 } else if let Some((s, start)) = has_seq {
@@ -280,6 +318,7 @@ impl TerminalEngine {
                             self.shared.replaying.store(true, Ordering::Release);
                             inner.processor.advance(&mut inner.term, tail.as_bytes());
                             self.shared.replaying.store(false, Ordering::Release);
+                            sanitize_visible_wide_chars(&mut inner.term);
                         }
                     }
                     inner.last_seq = s;
@@ -289,6 +328,7 @@ impl TerminalEngine {
             TermServerMsg::Output { data, seq } => {
                 let inner = &mut *self.inner.lock();
                 inner.processor.advance(&mut inner.term, data.as_bytes());
+                sanitize_visible_wide_chars(&mut inner.term);
                 inner.last_seq =
                     seq.unwrap_or_else(|| inner.last_seq + data.encode_utf16().count() as u64);
             }
@@ -300,6 +340,7 @@ impl TerminalEngine {
     pub fn feed_raw_bytes(&self, bytes: &[u8]) {
         let inner = &mut *self.inner.lock();
         inner.processor.advance(&mut inner.term, bytes);
+        sanitize_visible_wide_chars(&mut inner.term);
     }
 
     pub fn scroll_lines(&self, lines: i32) {
@@ -660,5 +701,65 @@ mod tests {
         );
         assert_eq!(content.cursor.point.line, Line(4));
         assert_eq!(content.cursor.point.column, Column(9));
+    }
+
+    #[test]
+    fn clears_orphaned_wide_char_after_erase_line_on_spacer() {
+        let engine = TerminalEngine::new(40, 5, 100, "termux", Arc::new(|| {}));
+        // '>' at col 0, '測' at col 1..2 (spacer at col 2), move to col 2 (1-based 3G),
+        // erase to end of line (\x1b[K), then write '測' at col 2..3.
+        engine.feed_raw_bytes(">測\x1b[3G\x1b[K測".as_bytes());
+        let inner = engine.lock();
+        let row = &inner.term.grid()[Line(0)];
+        assert_eq!(row[Column(0)].c, '>');
+        assert_eq!(row[Column(1)].c, ' ');
+        assert!(!row[Column(1)].flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(row[Column(2)].c, '測');
+        assert!(row[Column(2)].flags.contains(Flags::WIDE_CHAR));
+        assert!(row[Column(3)].flags.contains(Flags::WIDE_CHAR_SPACER));
+    }
+
+    #[test]
+    fn clears_orphaned_wide_char_and_spacer_after_erase_and_shift_csi() {
+        fn assert_row_consistent(engine: &TerminalEngine) {
+            let inner = engine.lock();
+            let cols = inner.term.columns();
+            let row = &inner.term.grid()[Line(0)];
+            for c in 0..cols {
+                let flags = row[Column(c)].flags;
+                if flags.contains(Flags::WIDE_CHAR) {
+                    assert!(
+                        c + 1 < cols && row[Column(c + 1)].flags.contains(Flags::WIDE_CHAR_SPACER),
+                        "WIDE_CHAR at col {c} missing spacer"
+                    );
+                }
+                if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    assert!(
+                        c > 0 && row[Column(c - 1)].flags.contains(Flags::WIDE_CHAR),
+                        "WIDE_CHAR_SPACER at col {c} missing leading WIDE_CHAR"
+                    );
+                }
+            }
+        }
+
+        // CSI X (erase char on spacer column 2)
+        let e1 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        e1.feed_raw_bytes("a測\x1b[3G\x1b[1X".as_bytes());
+        assert_row_consistent(&e1);
+
+        // CSI 1K (erase left ending on leading half of wide char)
+        let e2 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        e2.feed_raw_bytes("a測b\x1b[2G\x1b[1K".as_bytes());
+        assert_row_consistent(&e2);
+
+        // CSI 1P (delete char slicing leading half of wide char)
+        let e3 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        e3.feed_raw_bytes("a測b\x1b[2G\x1b[1P".as_bytes());
+        assert_row_consistent(&e3);
+
+        // CSI 1@ (insert blank inside spacer column of wide char)
+        let e4 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        e4.feed_raw_bytes("a測b\x1b[3G\x1b[1@".as_bytes());
+        assert_row_consistent(&e4);
     }
 }

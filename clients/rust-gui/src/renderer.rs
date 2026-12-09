@@ -4,7 +4,7 @@ use crate::input::{encode_key, encode_mouse, encode_paste, MouseAction};
 use crate::terminal::{SearchMatch, TerminalEngine};
 use crate::themes::{resolve_color, ThemePalette};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::Side;
+use alacritty_terminal::index::{Column, Side};
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::TermMode;
@@ -361,6 +361,7 @@ pub fn render_terminal(
         let inner = engine.lock();
         let content = inner.term.renderable_content();
         let disp_off = content.display_offset;
+        let grid_cols = inner.term.columns();
 
         let mut row_bg_spans: Vec<Vec<BgSpan>> = vec![Vec::new(); rows];
         let mut row_chars: Vec<Vec<(usize, char, Color32, Flags)>> = vec![Vec::new(); rows];
@@ -422,7 +423,14 @@ pub fn render_terminal(
                 }
             }
 
-            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+            let is_orphaned_wide = cell.flags.contains(Flags::WIDE_CHAR)
+                && (col + 1 >= grid_cols
+                    || !inner.term.grid()[line][Column(col + 1)]
+                        .flags
+                        .contains(Flags::WIDE_CHAR_SPACER));
+
+            if !is_orphaned_wide
+                && !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
                 && !cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
                 && !cell.flags.contains(Flags::HIDDEN)
                 && cell.c != '\0'
@@ -530,7 +538,13 @@ pub fn render_terminal(
                 origin.x + cur_col as f32 * cell_w,
                 origin.y + cursor_vp_row as f32 * cell_h,
             );
-            let cell_rect = Rect::from_min_size(cur_pos, Vec2::new(cell_w, cell_h));
+            let cur_cell = &inner.term.grid()[content.cursor.point];
+            let cur_w = if cur_cell.flags.contains(Flags::WIDE_CHAR) {
+                cell_w * 2.0
+            } else {
+                cell_w
+            };
+            let cell_rect = Rect::from_min_size(cur_pos, Vec2::new(cur_w, cell_h));
 
             let blink_on = if !has_focus || !cursor_blink {
                 true
@@ -557,13 +571,18 @@ pub fn render_terminal(
                 match effective_shape {
                     GuiCursorShape::Block => {
                         painter.rect_filled(cell_rect, 0.0, palette.cursor);
-                        let cell_ch = inner.term.grid()[content.cursor.point].c;
-                        if cell_ch != ' ' && cell_ch != '\0' {
+                        if !cur_cell.flags.intersects(
+                            Flags::WIDE_CHAR_SPACER
+                                | Flags::LEADING_WIDE_CHAR_SPACER
+                                | Flags::HIDDEN,
+                        ) && cur_cell.c != ' '
+                            && cur_cell.c != '\0'
+                        {
                             let mut buf = [0u8; 4];
                             painter.text(
                                 cur_pos,
                                 Align2::LEFT_TOP,
-                                cell_ch.encode_utf8(&mut buf),
+                                cur_cell.c.encode_utf8(&mut buf),
                                 font_id.clone(),
                                 palette.cursor_text,
                             );
