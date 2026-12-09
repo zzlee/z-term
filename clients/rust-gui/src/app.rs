@@ -1312,52 +1312,76 @@ impl ZTermGuiApp {
                                 Stroke::NONE
                             };
 
-                            let card_resp = egui::Frame::new()
+                            egui::Frame::new()
                                 .fill(card_fill)
                                 .stroke(border)
                                 .corner_radius(6)
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("[{}] {}", s.index, s.name))
-                                                    .strong()
-                                                    .color(p.ui_text),
-                                            );
-                                            let meta = if s.alive {
-                                                let proc = if s.process_title.is_empty() {
-                                                    "sh"
-                                                } else {
-                                                    s.process_title.as_str()
-                                                };
-                                                format!("{proc} · {}x{}", s.cols, s.rows)
-                                            } else {
-                                                format!("{} ({})", tr.exited, s.exit_code.unwrap_or(0))
-                                            };
-                                            ui.label(RichText::new(meta).size(11.0).color(p.ui_muted));
-                                        });
+                                    ui.set_width(ui.available_width());
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let mut action_clicked = false;
+                                        if ui.small_button("✕").on_hover_text(tr.close).clicked() {
+                                            kill_req = Some(s.id.clone());
+                                            action_clicked = true;
+                                        }
+                                        if ui.small_button("✎").on_hover_text(tr.rename).clicked() {
+                                            rename_req = Some((s.id.clone(), s.name.clone()));
+                                            action_clicked = true;
+                                        }
+                                        if !s.alive
+                                            && ui
+                                                .small_button("↻")
+                                                .on_hover_text(tr.restart)
+                                                .clicked()
+                                        {
+                                            restart_req = Some(s.id.clone());
+                                            action_clicked = true;
+                                        }
 
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui.small_button("✕").on_hover_text(tr.close).clicked() {
-                                                kill_req = Some(s.id.clone());
-                                            }
-                                            if ui.small_button("✎").on_hover_text(tr.rename).clicked() {
-                                                rename_req = Some((s.id.clone(), s.name.clone()));
-                                            }
-                                            if !s.alive
-                                                && ui.small_button("↻").on_hover_text(tr.restart).clicked()
-                                            {
-                                                restart_req = Some(s.id.clone());
-                                            }
-                                        });
+                                        let info_resp = ui
+                                            .allocate_ui_with_layout(
+                                                egui::vec2(ui.available_width().max(40.0), 0.0),
+                                                Layout::top_down(Align::LEFT),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "[{}] {}",
+                                                            s.index, s.name
+                                                        ))
+                                                        .strong()
+                                                        .color(p.ui_text),
+                                                    );
+                                                    let meta = if s.alive {
+                                                        let proc = if s.process_title.is_empty() {
+                                                            "sh"
+                                                        } else {
+                                                            s.process_title.as_str()
+                                                        };
+                                                        format!("{proc} · {}x{}", s.cols, s.rows)
+                                                    } else {
+                                                        format!(
+                                                            "{} ({})",
+                                                            tr.exited,
+                                                            s.exit_code.unwrap_or(0)
+                                                        )
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(meta)
+                                                            .size(11.0)
+                                                            .color(p.ui_muted),
+                                                    );
+                                                },
+                                            )
+                                            .response
+                                            .interact(egui::Sense::click())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                        if !action_clicked && info_resp.clicked() {
+                                            switch_to = Some(s.id.clone());
+                                        }
                                     });
-                                })
-                                .response;
-
-                            if card_resp.interact(egui::Sense::click()).clicked() {
-                                switch_to = Some(s.id.clone());
-                            }
+                                });
                             ui.add_space(3.0);
                         }
                     });
@@ -2107,7 +2131,7 @@ impl eframe::App for ZTermGuiApp {
                 let has_focus = !self.settings_open
                     && !self.auth_open
                     && self.rename_target.is_none()
-                    && ctx.memory(|m| m.focused().is_none());
+                    && !(self.search_open && ctx.memory(|m| m.focused().is_some()));
 
                 let mut pending_pty: Vec<String> = Vec::new();
                 let mut resized_dims: Option<(u16, u16)> = None;
@@ -2156,14 +2180,18 @@ impl eframe::App for ZTermGuiApp {
                     }
                 }
                 if has_focus {
-                    if let Some(crect) = ime_cursor_rect {
-                        ctx.output_mut(|o| {
-                            o.ime = Some(egui::output::IMEOutput {
-                                rect: crect,
-                                cursor_rect: crect,
-                            });
+                    let crect = ime_cursor_rect.unwrap_or_else(|| {
+                        egui::Rect::from_min_size(
+                            ui.max_rect().left_top() + egui::vec2(8.0, 4.0),
+                            egui::vec2(10.0, 18.0),
+                        )
+                    });
+                    ctx.output_mut(|o| {
+                        o.ime = Some(egui::output::IMEOutput {
+                            rect: crect,
+                            cursor_rect: crect,
                         });
-                    }
+                    });
                 }
 
                 // Floating sidebar toggle button in Pure Mode when sidebar is hidden

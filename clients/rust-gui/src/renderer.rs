@@ -334,7 +334,7 @@ pub fn render_terminal(
     }
 
     // Lock terminal and render cells using batched background & text spans
-    let mut cursor_rect: Option<Rect> = None;
+    let cursor_rect: Option<Rect>;
     {
         let inner = engine.lock();
         let content = inner.term.renderable_content();
@@ -488,19 +488,27 @@ pub fn render_terminal(
             }
         }
 
-        // Paint cursor
+        // Compute IME anchor rect from cursor point even when the TUI hides the hardware cursor (\x1b[?25l)
+        // or the viewport is scrolled away, so Wayland/X11 IME stays enabled inside TUIs like `pi`.
         let cursor_vp_row = content.cursor.point.line.0 + disp_off as i32;
+        let cur_col = content.cursor.point.column.0.min(cols.saturating_sub(1));
+        let ime_row = cursor_vp_row.clamp(0, rows.saturating_sub(1) as i32);
+        let ime_pos = Pos2::new(
+            origin.x + cur_col as f32 * cell_w,
+            origin.y + ime_row as f32 * cell_h,
+        );
+        cursor_rect = Some(Rect::from_min_size(ime_pos, Vec2::new(cell_w, cell_h)));
+
+        // Paint visible hardware cursor
         if cursor_vp_row >= 0
             && cursor_vp_row < rows as i32
             && content.cursor.shape != AlacrittyCursorShape::Hidden
         {
-            let cur_col = content.cursor.point.column.0.min(cols.saturating_sub(1));
             let cur_pos = Pos2::new(
                 origin.x + cur_col as f32 * cell_w,
                 origin.y + cursor_vp_row as f32 * cell_h,
             );
             let cell_rect = Rect::from_min_size(cur_pos, Vec2::new(cell_w, cell_h));
-            cursor_rect = Some(cell_rect);
 
             let blink_on = if !has_focus || !cursor_blink {
                 true

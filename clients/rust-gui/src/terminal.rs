@@ -647,4 +647,18 @@ mod tests {
         assert_eq!(engine.take_pending_clipboard_copy().as_deref(), Some("hello"));
         assert!(engine.take_pending_clipboard_copy().is_none());
     }
+
+    #[test]
+    fn preserves_cursor_point_when_tui_hides_hardware_cursor() {
+        let engine = TerminalEngine::new(80, 24, 1000, "termux", Arc::new(|| {}));
+        engine.feed_raw_bytes(b"\x1b[5;10H\x1b[?25l");
+        let inner = engine.lock();
+        let content = inner.term.renderable_content();
+        assert_eq!(
+            content.cursor.shape,
+            alacritty_terminal::vte::ansi::CursorShape::Hidden
+        );
+        assert_eq!(content.cursor.point.line, Line(4));
+        assert_eq!(content.cursor.point.column, Column(9));
+    }
 }
