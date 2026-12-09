@@ -200,6 +200,10 @@ pub struct ZTermGuiApp {
     last_ctrl_held_at: Option<Instant>,
     toast: Option<(String, Instant)>,
     last_dims: (u16, u16),
+    sidebar_hover_open: bool,
+    sidebar_leave_at: Option<Instant>,
+    sidebar_overlay_rect: Option<egui::Rect>,
+    topbar_bottom_y: f32,
 }
 
 impl ZTermGuiApp {
@@ -288,6 +292,10 @@ impl ZTermGuiApp {
             last_ctrl_held_at: None,
             toast: None,
             last_dims: (80, 24),
+            sidebar_hover_open: false,
+            sidebar_leave_at: None,
+            sidebar_overlay_rect: None,
+            topbar_bottom_y: 0.0,
         };
         app.apply_egui_visuals(&cc.egui_ctx);
         app
@@ -840,8 +848,7 @@ impl ZTermGuiApp {
                     continue;
                 }
                 if matches_shortcut(&sc.toggle_sidebar, *key, *modifiers) {
-                    self.config.sidebar_open = !self.config.sidebar_open;
-                    let _ = self.config.save();
+                    self.toggle_sidebar();
                     consumed_indices.push(idx);
                     continue;
                 }
@@ -1146,8 +1153,116 @@ impl ZTermGuiApp {
         self.show_toast(msg);
     }
 
+    fn is_sidebar_visible(&self) -> bool {
+        if self.config.sidebar_pinned {
+            self.config.sidebar_open
+        } else {
+            self.sidebar_hover_open
+        }
+    }
+
+    fn toggle_sidebar(&mut self) {
+        if self.config.sidebar_pinned {
+            self.config.sidebar_open = !self.config.sidebar_open;
+            let _ = self.config.save();
+        } else {
+            self.sidebar_hover_open = !self.sidebar_hover_open;
+            self.sidebar_leave_at = None;
+        }
+    }
+
+    fn toggle_sidebar_pinned(&mut self) {
+        self.config.sidebar_pinned = !self.config.sidebar_pinned;
+        if self.config.sidebar_pinned {
+            self.config.sidebar_open = true;
+            self.sidebar_hover_open = false;
+            self.sidebar_leave_at = None;
+            self.sidebar_overlay_rect = None;
+            let msg = self.tr().toast_sidebar_pinned;
+            self.show_toast(msg);
+        } else {
+            self.sidebar_hover_open = true;
+            self.sidebar_leave_at = None;
+            let msg = self.tr().toast_sidebar_auto_collapse;
+            self.show_toast(msg);
+        }
+        let _ = self.config.save();
+    }
+
+    fn update_sidebar_auto_collapse(&mut self, ctx: &Context) {
+        if self.config.sidebar_pinned {
+            self.sidebar_hover_open = false;
+            self.sidebar_leave_at = None;
+            self.sidebar_overlay_rect = None;
+            return;
+        }
+        let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some();
+        if modal_open {
+            self.sidebar_hover_open = false;
+            self.sidebar_leave_at = None;
+            return;
+        }
+        if ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
+
+        let screen_rect = ctx.screen_rect();
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        let any_pressed = ctx.input(|i| i.pointer.any_pressed());
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+
+        if !self.sidebar_hover_open {
+            if !primary_down
+                && pointer_pos.is_some_and(|pos| {
+                    pos.x <= screen_rect.left() + 8.0
+                        && pos.y >= self.topbar_bottom_y
+                        && pos.y <= screen_rect.bottom()
+                })
+            {
+                self.sidebar_hover_open = true;
+                self.sidebar_leave_at = None;
+            }
+            return;
+        }
+
+        let overlay_rect = self.sidebar_overlay_rect.unwrap_or_else(|| {
+            egui::Rect::from_min_max(
+                egui::Pos2::new(screen_rect.left(), self.topbar_bottom_y),
+                egui::Pos2::new(screen_rect.left() + 256.0, screen_rect.bottom()),
+            )
+        });
+        let in_keep_zone = pointer_pos.is_some_and(|p| {
+            overlay_rect.expand(6.0).contains(p)
+                || (p.y < self.topbar_bottom_y && p.x <= overlay_rect.right() + 6.0)
+        });
+        if in_keep_zone {
+            self.sidebar_leave_at = None;
+        } else if any_pressed
+            && pointer_pos.is_some_and(|p| p.y >= self.topbar_bottom_y && !overlay_rect.contains(p))
+        {
+            self.sidebar_hover_open = false;
+            self.sidebar_leave_at = None;
+        } else {
+            let now = Instant::now();
+            match self.sidebar_leave_at {
+                None => {
+                    self.sidebar_leave_at = Some(now);
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Some(at) if now.duration_since(at) >= Duration::from_millis(220) => {
+                    self.sidebar_hover_open = false;
+                    self.sidebar_leave_at = None;
+                }
+                Some(_) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
     fn draw_topbar(&mut self, ctx: &Context) {
         if self.config.minimal_bar {
+            self.topbar_bottom_y = ctx.screen_rect().top();
             return;
         }
         let p = find_theme(&self.config.theme);
@@ -1157,7 +1272,7 @@ impl ZTermGuiApp {
             .inner_margin(egui::Margin::symmetric(8, 5))
             .stroke(Stroke::new(1.0, p.ui_border));
 
-        egui::TopBottomPanel::top("topbar")
+        let resp = egui::TopBottomPanel::top("topbar")
             .frame(frame)
             .exact_height(38.0)
             .show(ctx, |ui| {
@@ -1170,8 +1285,7 @@ impl ZTermGuiApp {
                         ))
                         .clicked()
                     {
-                        self.config.sidebar_open = !self.config.sidebar_open;
-                        let _ = self.config.save();
+                        self.toggle_sidebar();
                     }
 
                     if let Some(active) = self
@@ -1204,8 +1318,7 @@ impl ZTermGuiApp {
                             .interact(egui::Sense::click())
                             .on_hover_text(tr.toggle_sidebar_tip);
                         if pill_resp.clicked() {
-                            self.config.sidebar_open = !self.config.sidebar_open;
-                            let _ = self.config.save();
+                            self.toggle_sidebar();
                         }
                     } else {
                         ui.label(RichText::new(tr.no_sessions).color(p.ui_muted));
@@ -1320,14 +1433,254 @@ impl ZTermGuiApp {
                     });
                 });
             });
+        self.topbar_bottom_y = resp.response.rect.bottom();
     }
 
-    fn draw_sidebar(&mut self, ctx: &Context) {
-        if !self.config.sidebar_open {
+    fn draw_sidebar_contents(&mut self, ctx: &Context, ui: &mut egui::Ui) {
+        let p = find_theme(&self.config.theme);
+        let tr = self.tr();
+        let mut pin_toggled = false;
+        let mut collapse_if_auto = false;
+
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("$_ z-term").strong().size(15.0).color(p.ui_accent));
+                let (dot_color, status_text) = if self.events_connected {
+                    (p.ui_accent, tr.connected)
+                } else {
+                    (Color32::from_rgb(0xef, 0x53, 0x50), tr.reconnecting)
+                };
+                ui.label(RichText::new(format!("● {status_text}")).size(10.5).color(dot_color));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.config.minimal_bar
+                    && ui.small_button("⚙").on_hover_text(tr.settings).clicked()
+                {
+                    self.settings_draft = self.config.clone();
+                    self.settings_tab = SettingsTab::General;
+                    self.recording_shortcut = None;
+                    self.settings_open = true;
+                    collapse_if_auto = true;
+                }
+                let is_pinned = self.config.sidebar_pinned;
+                let pin_label = if is_pinned {
+                    tr.sidebar_pin_on
+                } else {
+                    tr.sidebar_pin_off
+                };
+                let pin_tip = if is_pinned {
+                    tr.sidebar_pin_tip_unpin
+                } else {
+                    tr.sidebar_pin_tip_pin
+                };
+                let pin_text = if is_pinned {
+                    RichText::new(pin_label).size(10.5).color(p.ui_accent)
+                } else {
+                    RichText::new(pin_label).size(10.5).color(p.ui_muted)
+                };
+                if ui
+                    .selectable_label(is_pinned, pin_text)
+                    .on_hover_text(pin_tip)
+                    .clicked()
+                {
+                    pin_toggled = true;
+                }
+                ui.label(
+                    RichText::new(format!("{}", self.sessions.len()))
+                        .size(11.0)
+                        .color(p.ui_muted),
+                );
+            });
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let mut switch_to: Option<String> = None;
+        let mut rename_req: Option<(String, String)> = None;
+        let mut restart_req: Option<String> = None;
+        let mut kill_req: Option<String> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("session_list_scroll")
+            .max_height((ui.available_height() - 84.0).max(80.0))
+            .show(ui, |ui| {
+                for s in &self.sessions {
+                    let is_active = self.active_session_id.as_deref() == Some(s.id.as_str());
+                    let card_fill = if is_active {
+                        p.ui_surface_elevated
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let border = if is_active {
+                        Stroke::new(1.0, p.ui_accent)
+                    } else {
+                        Stroke::NONE
+                    };
+
+                    ui.push_id(&s.id, |ui| {
+                        egui::Frame::new()
+                            .fill(card_fill)
+                            .stroke(border)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let btns_w = if s.alive { 54.0 } else { 78.0 };
+                                    let info_w = (ui.available_width() - btns_w).max(60.0);
+                                    let info_resp = ui
+                                        .vertical(|ui| {
+                                            ui.set_min_width(info_w);
+                                            ui.set_max_width(info_w);
+                                            ui.label(
+                                                RichText::new(format!("[{}] {}", s.index, s.name))
+                                                    .strong()
+                                                    .color(p.ui_text),
+                                            );
+                                            let meta = if s.alive {
+                                                let proc = if s.process_title.is_empty() {
+                                                    "sh"
+                                                } else {
+                                                    s.process_title.as_str()
+                                                };
+                                                format!("{proc} · {}x{}", s.cols, s.rows)
+                                            } else {
+                                                format!(
+                                                    "{} ({})",
+                                                    tr.exited,
+                                                    s.exit_code.unwrap_or(0)
+                                                )
+                                            };
+                                            ui.label(
+                                                RichText::new(meta).size(11.0).color(p.ui_muted),
+                                            );
+                                        })
+                                        .response;
+
+                                    let click_resp = ui
+                                        .interact(
+                                            info_resp.rect,
+                                            ui.id().with("select_session"),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                    let mut action_clicked = false;
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("✕").on_hover_text(tr.close).clicked() {
+                                            kill_req = Some(s.id.clone());
+                                            action_clicked = true;
+                                        }
+                                        if ui.small_button("✎").on_hover_text(tr.rename).clicked()
+                                        {
+                                            rename_req = Some((s.id.clone(), s.name.clone()));
+                                            action_clicked = true;
+                                        }
+                                        if !s.alive
+                                            && ui
+                                                .small_button("↻")
+                                                .on_hover_text(tr.restart)
+                                                .clicked()
+                                        {
+                                            restart_req = Some(s.id.clone());
+                                            action_clicked = true;
+                                        }
+                                    });
+
+                                    if !action_clicked && click_resp.clicked() {
+                                        switch_to = Some(s.id.clone());
+                                    }
+                                });
+                            });
+                    });
+                    ui.add_space(3.0);
+                }
+            });
+
+        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            ui.horizontal(|ui| {
+                let half = (ui.available_width() - 6.0) / 2.0;
+                if ui
+                    .add_sized(
+                        [half, 32.0],
+                        egui::Button::new(RichText::new(tr.new_session).color(Color32::BLACK))
+                            .fill(p.ui_accent),
+                    )
+                    .clicked()
+                {
+                    self.client
+                        .create_session(false, self.last_dims.0, self.last_dims.1);
+                    collapse_if_auto = true;
+                }
+                if ui
+                    .add_sized([half, 32.0], egui::Button::new(tr.failsafe))
+                    .clicked()
+                {
+                    self.client
+                        .create_session(true, self.last_dims.0, self.last_dims.1);
+                    collapse_if_auto = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let half = (ui.available_width() - 6.0) / 2.0;
+                let extra_active = self.config.extra_keys_layout != ExtraKeysLayout::Hidden;
+                let extra_btn = if extra_active {
+                    egui::Button::new(RichText::new(tr.extra_keys).color(p.ui_accent))
+                        .stroke(Stroke::new(1.0, p.ui_accent))
+                } else {
+                    egui::Button::new(tr.extra_keys)
+                };
+                if ui
+                    .add_sized([half, 28.0], extra_btn)
+                    .on_hover_text(tr.extra_keys_tip)
+                    .clicked()
+                {
+                    self.toggle_extra_keys();
+                }
+                if ui
+                    .add_sized([half, 28.0], egui::Button::new(tr.settings))
+                    .clicked()
+                {
+                    self.settings_draft = self.config.clone();
+                    self.settings_tab = SettingsTab::General;
+                    self.recording_shortcut = None;
+                    self.settings_open = true;
+                    collapse_if_auto = true;
+                }
+            });
+        });
+
+        if let Some(id) = switch_to {
+            self.switch_session(ctx, id);
+            collapse_if_auto = true;
+        }
+        if let Some((id, name)) = rename_req {
+            self.rename_target = Some(id);
+            self.rename_input = name;
+            self.rename_focus_requested = true;
+            collapse_if_auto = true;
+        }
+        if let Some(id) = restart_req {
+            self.client.restart_session(id);
+        }
+        if let Some(id) = kill_req {
+            self.client.kill_session(id);
+        }
+        if pin_toggled {
+            self.toggle_sidebar_pinned();
+        } else if collapse_if_auto && !self.config.sidebar_pinned {
+            self.sidebar_hover_open = false;
+            self.sidebar_leave_at = None;
+        }
+    }
+
+    fn draw_sidebar_docked(&mut self, ctx: &Context) {
+        if !self.config.sidebar_pinned || !self.config.sidebar_open {
             return;
         }
         let p = find_theme(&self.config.theme);
-        let tr = self.tr();
         let frame = egui::Frame::new()
             .fill(p.ui_surface)
             .inner_margin(egui::Margin::same(10))
@@ -1338,220 +1691,67 @@ impl ZTermGuiApp {
             .default_width(250.0)
             .width_range(190.0..=340.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("$_ z-term").strong().size(15.0).color(p.ui_accent));
-                        let (dot_color, status_text) = if self.events_connected {
-                            (p.ui_accent, tr.connected)
-                        } else {
-                            (Color32::from_rgb(0xef, 0x53, 0x50), tr.reconnecting)
-                        };
-                        ui.label(RichText::new(format!("● {status_text}")).size(10.5).color(dot_color));
+                self.draw_sidebar_contents(ctx, ui);
+            });
+    }
+
+    fn draw_sidebar_overlay(&mut self, ctx: &Context) {
+        if self.config.sidebar_pinned {
+            return;
+        }
+        let p = find_theme(&self.config.theme);
+        let screen_rect = ctx.screen_rect();
+        if self.sidebar_hover_open {
+            let overlay_h = (screen_rect.bottom() - self.topbar_bottom_y).max(120.0);
+            let inner_h = (overlay_h - 20.0).max(80.0);
+            let frame = egui::Frame::new()
+                .fill(p.ui_surface)
+                .inner_margin(egui::Margin::same(10))
+                .stroke(Stroke::new(1.0, p.ui_border))
+                .shadow(egui::Shadow {
+                    offset: [4, 0],
+                    blur: 12,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                });
+            let area_resp = egui::Area::new(egui::Id::new("sidebar_overlay"))
+                .order(egui::Order::Middle)
+                .fixed_pos(egui::Pos2::new(screen_rect.left(), self.topbar_bottom_y))
+                .show(ctx, |ui| {
+                    frame.show(ui, |ui| {
+                        ui.set_width(236.0);
+                        ui.set_min_height(inner_h);
+                        ui.set_max_height(inner_h);
+                        self.draw_sidebar_contents(ctx, ui);
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.config.minimal_bar
-                            && ui.small_button("⚙").on_hover_text(tr.settings).clicked()
-                        {
-                            self.settings_draft = self.config.clone();
-                            self.settings_tab = SettingsTab::General;
-                            self.recording_shortcut = None;
-                            self.settings_open = true;
-                        }
-                        ui.label(
-                            RichText::new(format!("{}", self.sessions.len()))
-                                .size(11.0)
-                                .color(p.ui_muted),
+                });
+            self.sidebar_overlay_rect = Some(area_resp.response.rect);
+        } else {
+            self.sidebar_overlay_rect = None;
+            let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some();
+            if !modal_open {
+                let mid_y = ((self.topbar_bottom_y + screen_rect.bottom()) * 0.5)
+                    .max(self.topbar_bottom_y + 36.0);
+                egui::Area::new(egui::Id::new("sidebar_edge_hint"))
+                    .order(egui::Order::Middle)
+                    .interactable(false)
+                    .fixed_pos(egui::Pos2::new(screen_rect.left() + 1.0, mid_y - 28.0))
+                    .show(ctx, |ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(3.0, 56.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(2),
+                            Color32::from_rgba_unmultiplied(
+                                p.ui_accent.r(),
+                                p.ui_accent.g(),
+                                p.ui_accent.b(),
+                                140,
+                            ),
                         );
                     });
-                });
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                let mut switch_to: Option<String> = None;
-                let mut rename_req: Option<(String, String)> = None;
-                let mut restart_req: Option<String> = None;
-                let mut kill_req: Option<String> = None;
-
-                egui::ScrollArea::vertical()
-                    .id_salt("session_list_scroll")
-                    .max_height((ui.available_height() - 84.0).max(80.0))
-                    .show(ui, |ui| {
-                        for s in &self.sessions {
-                            let is_active = self.active_session_id.as_deref() == Some(s.id.as_str());
-                            let card_fill = if is_active {
-                                p.ui_surface_elevated
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let border = if is_active {
-                                Stroke::new(1.0, p.ui_accent)
-                            } else {
-                                Stroke::NONE
-                            };
-
-                            ui.push_id(&s.id, |ui| {
-                                egui::Frame::new()
-                                    .fill(card_fill)
-                                    .stroke(border)
-                                    .corner_radius(6)
-                                    .inner_margin(egui::Margin::symmetric(8, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            let btns_w = if s.alive { 54.0 } else { 78.0 };
-                                            let info_w = (ui.available_width() - btns_w).max(60.0);
-                                            let info_resp = ui
-                                                .vertical(|ui| {
-                                                    ui.set_min_width(info_w);
-                                                    ui.set_max_width(info_w);
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "[{}] {}",
-                                                            s.index, s.name
-                                                        ))
-                                                        .strong()
-                                                        .color(p.ui_text),
-                                                    );
-                                                    let meta = if s.alive {
-                                                        let proc = if s.process_title.is_empty() {
-                                                            "sh"
-                                                        } else {
-                                                            s.process_title.as_str()
-                                                        };
-                                                        format!("{proc} · {}x{}", s.cols, s.rows)
-                                                    } else {
-                                                        format!(
-                                                            "{} ({})",
-                                                            tr.exited,
-                                                            s.exit_code.unwrap_or(0)
-                                                        )
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(meta)
-                                                            .size(11.0)
-                                                            .color(p.ui_muted),
-                                                    );
-                                                })
-                                                .response;
-
-                                            let click_resp = ui
-                                                .interact(
-                                                    info_resp.rect,
-                                                    ui.id().with("select_session"),
-                                                    egui::Sense::click(),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-
-                                            let mut action_clicked = false;
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .small_button("✕")
-                                                        .on_hover_text(tr.close)
-                                                        .clicked()
-                                                    {
-                                                        kill_req = Some(s.id.clone());
-                                                        action_clicked = true;
-                                                    }
-                                                    if ui
-                                                        .small_button("✎")
-                                                        .on_hover_text(tr.rename)
-                                                        .clicked()
-                                                    {
-                                                        rename_req =
-                                                            Some((s.id.clone(), s.name.clone()));
-                                                        action_clicked = true;
-                                                    }
-                                                    if !s.alive
-                                                        && ui
-                                                            .small_button("↻")
-                                                            .on_hover_text(tr.restart)
-                                                            .clicked()
-                                                    {
-                                                        restart_req = Some(s.id.clone());
-                                                        action_clicked = true;
-                                                    }
-                                                },
-                                            );
-
-                                            if !action_clicked && click_resp.clicked() {
-                                                switch_to = Some(s.id.clone());
-                                            }
-                                        });
-                                    });
-                            });
-                            ui.add_space(3.0);
-                        }
-                    });
-
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.horizontal(|ui| {
-                        let half = (ui.available_width() - 6.0) / 2.0;
-                        if ui
-                            .add_sized(
-                                [half, 32.0],
-                                egui::Button::new(RichText::new(tr.new_session).color(Color32::BLACK))
-                                    .fill(p.ui_accent),
-                            )
-                            .clicked()
-                        {
-                            self.client
-                                .create_session(false, self.last_dims.0, self.last_dims.1);
-                        }
-                        if ui
-                            .add_sized([half, 32.0], egui::Button::new(tr.failsafe))
-                            .clicked()
-                        {
-                            self.client
-                                .create_session(true, self.last_dims.0, self.last_dims.1);
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let half = (ui.available_width() - 6.0) / 2.0;
-                        let extra_active = self.config.extra_keys_layout != ExtraKeysLayout::Hidden;
-                        let extra_btn = if extra_active {
-                            egui::Button::new(RichText::new(tr.extra_keys).color(p.ui_accent))
-                                .stroke(Stroke::new(1.0, p.ui_accent))
-                        } else {
-                            egui::Button::new(tr.extra_keys)
-                        };
-                        if ui
-                            .add_sized([half, 28.0], extra_btn)
-                            .on_hover_text(tr.extra_keys_tip)
-                            .clicked()
-                        {
-                            self.toggle_extra_keys();
-                        }
-                        if ui
-                            .add_sized([half, 28.0], egui::Button::new(tr.settings))
-                            .clicked()
-                        {
-                            self.settings_draft = self.config.clone();
-                            self.settings_tab = SettingsTab::General;
-                            self.recording_shortcut = None;
-                            self.settings_open = true;
-                        }
-                    });
-                });
-
-                if let Some(id) = switch_to {
-                    self.switch_session(ctx, id);
-                }
-                if let Some((id, name)) = rename_req {
-                    self.rename_target = Some(id);
-                    self.rename_input = name;
-                    self.rename_focus_requested = true;
-                }
-                if let Some(id) = restart_req {
-                    self.client.restart_session(id);
-                }
-                if let Some(id) = kill_req {
-                    self.client.kill_session(id);
-                }
-            });
+            }
+        }
     }
 
     fn draw_search_bar(&mut self, ctx: &Context) {
@@ -1964,6 +2164,10 @@ impl ZTermGuiApp {
                                 ui.label(tr.minimal_bar_label);
                                 ui.checkbox(&mut self.settings_draft.minimal_bar, "");
                                 ui.end_row();
+
+                                ui.label(tr.sidebar_pinned_label);
+                                ui.checkbox(&mut self.settings_draft.sidebar_pinned, "");
+                                ui.end_row();
                             });
                     }
                     SettingsTab::Shortcuts => {
@@ -2125,7 +2329,16 @@ impl ZTermGuiApp {
                 || self.settings_draft.token != self.config.token;
             let theme_changed = self.settings_draft.theme != self.config.theme;
             let font_changed = self.settings_draft.font_family != self.config.font_family;
+            let prev_pinned = self.config.sidebar_pinned;
             self.config = self.settings_draft.clone();
+            if self.config.sidebar_pinned != prev_pinned {
+                if self.config.sidebar_pinned {
+                    self.config.sidebar_open = true;
+                }
+                self.sidebar_hover_open = false;
+                self.sidebar_leave_at = None;
+                self.sidebar_overlay_rect = None;
+            }
             self.config.server_url = GuiConfig::normalize_url(&self.config.server_url);
             if self.config.server_url.is_empty() {
                 self.config.server_url = "http://127.0.0.1:7681".to_string();
@@ -2280,7 +2493,8 @@ impl eframe::App for ZTermGuiApp {
         self.handle_terminal_input(ctx);
 
         self.draw_topbar(ctx);
-        self.draw_sidebar(ctx);
+        self.update_sidebar_auto_collapse(ctx);
+        self.draw_sidebar_docked(ctx);
         self.draw_search_bar(ctx);
         self.draw_extra_keys(ctx);
 
@@ -2315,6 +2529,13 @@ impl eframe::App for ZTermGuiApp {
                 let mouse_mode = self.config.mouse_mode;
                 let modal_open =
                     self.settings_open || self.auth_open || self.rename_target.is_some();
+                let pointer_over_sidebar_overlay = !self.config.sidebar_pinned
+                    && self.sidebar_hover_open
+                    && ctx
+                        .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()))
+                        .is_some_and(|pos| {
+                            self.sidebar_overlay_rect.is_some_and(|r| r.contains(pos))
+                        });
                 let has_focus = !modal_open
                     && !(self.search_open && ctx.memory(|m| m.focused().is_some()));
 
@@ -2335,7 +2556,7 @@ impl eframe::App for ZTermGuiApp {
                         copy_on_select,
                         mouse_mode,
                         has_focus,
-                        modal_open,
+                        modal_open || pointer_over_sidebar_overlay,
                         &self.search_matches,
                         self.search_idx,
                         &self.ime_preedit,
@@ -2381,7 +2602,7 @@ impl eframe::App for ZTermGuiApp {
                 }
 
                 // Floating sidebar toggle button in Pure Mode when sidebar is hidden
-                if self.config.minimal_bar && !self.config.sidebar_open {
+                if self.config.minimal_bar && !self.is_sidebar_visible() {
                     let btn_rect = egui::Rect::from_min_size(
                         egui::Pos2::new(ui.max_rect().left() + 8.0, ui.max_rect().top() + 8.0),
                         egui::Vec2::new(30.0, 30.0),
@@ -2392,8 +2613,7 @@ impl eframe::App for ZTermGuiApp {
                             .on_hover_text(tr.toggle_sidebar_tip)
                             .clicked()
                         {
-                            self.config.sidebar_open = true;
-                            let _ = self.config.save();
+                            self.toggle_sidebar();
                         }
                     });
                 }
@@ -2521,6 +2741,7 @@ impl eframe::App for ZTermGuiApp {
             }
         }
 
+        self.draw_sidebar_overlay(ctx);
         self.draw_modals(ctx);
     }
 

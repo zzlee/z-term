@@ -127,6 +127,13 @@ pub struct Strings {
     pub manage_servers: &'static str,
     pub server_switch_tip: &'static str,
     pub toast_switching_server: &'static str,
+    pub sidebar_pin_on: &'static str,
+    pub sidebar_pin_off: &'static str,
+    pub sidebar_pin_tip_unpin: &'static str,
+    pub sidebar_pin_tip_pin: &'static str,
+    pub sidebar_pinned_label: &'static str,
+    pub toast_sidebar_pinned: &'static str,
+    pub toast_sidebar_auto_collapse: &'static str,
 }
 
 const ZH_TW: Strings = Strings {
@@ -227,6 +234,13 @@ const ZH_TW: Strings = Strings {
     manage_servers: "⚙ 管理伺服器...",
     server_switch_tip: "快速切換 z-term 伺服器",
     toast_switching_server: "正在切換伺服器",
+    sidebar_pin_on: "已釘選",
+    sidebar_pin_off: "自動收縮",
+    sidebar_pin_tip_unpin: "目前為釘選模式，點擊切換為自動收縮（滑鼠移至左緣展開）",
+    sidebar_pin_tip_pin: "目前為自動收縮模式，點擊釘選側邊欄",
+    sidebar_pinned_label: "釘選側邊欄（取消勾選則自動收縮）",
+    toast_sidebar_pinned: "側邊欄已釘選",
+    toast_sidebar_auto_collapse: "側邊欄已切換為自動收縮",
 };
 
 const EN: Strings = Strings {
@@ -327,6 +341,13 @@ const EN: Strings = Strings {
     manage_servers: "⚙ Manage servers...",
     server_switch_tip: "Switch z-term server",
     toast_switching_server: "Switching server",
+    sidebar_pin_on: "Pinned",
+    sidebar_pin_off: "Auto",
+    sidebar_pin_tip_unpin: "Pinned — click to switch to auto-collapse (hover left edge to reveal)",
+    sidebar_pin_tip_pin: "Auto-collapse — click to pin sidebar",
+    sidebar_pinned_label: "Pin Sidebar (uncheck for auto-collapse)",
+    toast_sidebar_pinned: "Sidebar pinned",
+    toast_sidebar_auto_collapse: "Sidebar set to auto-collapse",
 };
 
 pub fn strings(lang: Lang) -> &'static Strings {

@@ -353,6 +353,7 @@ pub struct GuiConfig {
     pub copy_on_select: bool,
     pub mouse_mode: bool,
     pub sidebar_open: bool,
+    pub sidebar_pinned: bool,
     pub minimal_bar: bool,
     pub extra_keys_layout: ExtraKeysLayout,
     pub last_extra_keys_layout: ExtraKeysLayout,
@@ -376,6 +377,7 @@ impl Default for GuiConfig {
             copy_on_select: true,
             mouse_mode: true,
             sidebar_open: true,
+            sidebar_pinned: true,
             minimal_bar: false,
             extra_keys_layout: ExtraKeysLayout::Hidden,
             last_extra_keys_layout: ExtraKeysLayout::Default,
@@ -546,5 +548,17 @@ mod tests {
             GuiConfig::compact_server_label("  localhost:7681/ "),
             "localhost:7681"
         );
+    }
+
+    #[test]
+    fn sidebar_pinned_defaults_true_for_legacy_json_and_round_trips() {
+        let legacy: GuiConfig = serde_json::from_str("{}").expect("deserialize legacy json");
+        assert!(legacy.sidebar_pinned);
+
+        let mut unpinned = legacy;
+        unpinned.sidebar_pinned = false;
+        let json = serde_json::to_string(&unpinned).expect("serialize config");
+        let round_tripped: GuiConfig = serde_json::from_str(&json).expect("deserialize round trip");
+        assert!(!round_tripped.sidebar_pinned);
     }
 }
