@@ -391,6 +391,10 @@ impl GuiConfig {
         dirs::config_dir().map(|dir| dir.join("z-term").join("gui.json"))
     }
 
+    pub fn normalize_url(url: &str) -> String {
+        url.trim().trim_end_matches('/').to_string()
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::default();
@@ -403,21 +407,38 @@ impl GuiConfig {
         if cfg.scrollback_lines == 0 {
             cfg.scrollback_lines = 20_000;
         }
-        if cfg.server_url.trim().is_empty() {
+        cfg.server_url = Self::normalize_url(&cfg.server_url);
+        if cfg.server_url.is_empty() {
             cfg.server_url = "http://127.0.0.1:7681".to_string();
         }
+        let mut deduped = Vec::with_capacity(cfg.recent_servers.len());
+        for u in cfg.recent_servers {
+            let norm = Self::normalize_url(&u);
+            if !norm.is_empty() && !deduped.contains(&norm) {
+                deduped.push(norm);
+            }
+        }
+        cfg.recent_servers = deduped;
         cfg.record_server(&cfg.server_url.clone());
         cfg
     }
 
-    pub fn record_server(&mut self, url: &str) {
-        let normalized = url.trim().trim_end_matches('/').to_string();
+    pub fn record_server(&mut self, url: &str) -> bool {
+        let normalized = Self::normalize_url(url);
         if normalized.is_empty() {
-            return;
+            return false;
         }
-        self.recent_servers.retain(|u| u != &normalized);
+        let prev = self.recent_servers.clone();
+        self.recent_servers
+            .retain(|u| Self::normalize_url(u) != normalized);
         self.recent_servers.insert(0, normalized);
-        self.recent_servers.truncate(8);
+        self.recent_servers != prev
+    }
+
+    pub fn remove_recent_server(&mut self, url: &str) {
+        let normalized = Self::normalize_url(url);
+        self.recent_servers
+            .retain(|u| Self::normalize_url(u) != normalized);
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -475,5 +496,28 @@ mod tests {
             assert_eq!(formatted, expected);
             assert!(matches_shortcut(&formatted, key, mods));
         }
+    }
+
+    #[test]
+    fn recent_servers_records_all_urls_without_truncation() {
+        let mut cfg = GuiConfig::default();
+        for i in 1..=25 {
+            assert!(cfg.record_server(&format!("https://host-{i}.ts.net:7681/")));
+        }
+        // Default 1 + 25 newly recorded = 26 entries, no truncation at 8
+        assert_eq!(cfg.recent_servers.len(), 26);
+        assert_eq!(cfg.recent_servers[0], "https://host-25.ts.net:7681");
+
+        // Re-recording moves existing entry to front cleanly without duplicate
+        assert!(cfg.record_server("  https://host-3.ts.net:7681/ "));
+        assert_eq!(cfg.recent_servers.len(), 26);
+        assert_eq!(cfg.recent_servers[0], "https://host-3.ts.net:7681");
+        assert!(!cfg.record_server("https://host-3.ts.net:7681"));
+
+        cfg.remove_recent_server("https://host-3.ts.net:7681/");
+        assert_eq!(cfg.recent_servers.len(), 25);
+        assert!(!cfg
+            .recent_servers
+            .contains(&"https://host-3.ts.net:7681".to_string()));
     }
 }

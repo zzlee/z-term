@@ -210,11 +210,22 @@ impl ZTermGuiApp {
         cli_url: Option<String>,
         cli_token: Option<String>,
     ) -> Self {
+        let has_cli_url = cli_url.is_some();
         if let Some(u) = cli_url {
             config.server_url = u;
         }
         if let Some(t) = cli_token {
             config.token = t;
+        }
+        config.server_url = GuiConfig::normalize_url(&config.server_url);
+        if config.server_url.is_empty() {
+            config.server_url = "http://127.0.0.1:7681".to_string();
+        }
+        let recent_changed = config.record_server(&config.server_url.clone());
+        if has_cli_url
+            || (recent_changed && GuiConfig::config_path().is_some_and(|p| p.exists()))
+        {
+            let _ = config.save();
         }
 
         cc.egui_ctx.set_fonts(build_font_definitions(config.font_family));
@@ -1680,27 +1691,81 @@ impl ZTermGuiApp {
                                     egui::TextEdit::singleline(
                                         &mut self.settings_draft.server_url,
                                     )
-                                    .desired_width(240.0),
+                                    .desired_width(320.0),
                                 );
                                 ui.end_row();
 
                                 if !self.settings_draft.recent_servers.is_empty() {
                                     ui.label(tr.recent_servers_label);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.set_max_width(240.0);
-                                        for url in self.settings_draft.recent_servers.clone() {
-                                            let selected = self.settings_draft.server_url == url;
-                                            if ui
-                                                .selectable_label(
-                                                    selected,
-                                                    RichText::new(&url).size(11.0),
+                                    let active_norm =
+                                        GuiConfig::normalize_url(&self.settings_draft.server_url);
+                                    let mut picked_url: Option<String> = None;
+                                    let mut remove_url: Option<String> = None;
+                                    egui::Frame::new()
+                                        .fill(p.ui_bg)
+                                        .stroke(Stroke::new(1.0, p.ui_border))
+                                        .corner_radius(4)
+                                        .inner_margin(egui::Margin::same(4))
+                                        .show(ui, |ui| {
+                                            ui.set_width(320.0);
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("recent_servers_scroll")
+                                                .max_height(110.0)
+                                                .min_scrolled_height(76.0)
+                                                .auto_shrink([false, true])
+                                                .scroll_bar_visibility(
+                                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
                                                 )
-                                                .clicked()
-                                            {
-                                                self.settings_draft.server_url = url;
-                                            }
-                                        }
-                                    });
+                                                .show(ui, |ui| {
+                                                    for url in &self.settings_draft.recent_servers {
+                                                        let selected = GuiConfig::normalize_url(url)
+                                                            == active_norm;
+                                                        ui.push_id(url, |ui| {
+                                                            ui.horizontal(|ui| {
+                                                                let url_w =
+                                                                    (ui.available_width() - 28.0)
+                                                                        .max(120.0);
+                                                                let mut btn = egui::Button::new(
+                                                                    RichText::new(url)
+                                                                        .size(11.5)
+                                                                        .color(if selected {
+                                                                            p.ui_accent
+                                                                        } else {
+                                                                            p.ui_text
+                                                                        }),
+                                                                )
+                                                                .truncate()
+                                                                .min_size(egui::vec2(url_w, 20.0));
+                                                                btn = if selected {
+                                                                    btn.fill(p.ui_surface_elevated)
+                                                                        .stroke(Stroke::new(
+                                                                            1.0,
+                                                                            p.ui_accent,
+                                                                        ))
+                                                                } else {
+                                                                    btn.frame(false)
+                                                                };
+                                                                if ui
+                                                                    .add_sized([url_w, 20.0], btn)
+                                                                    .on_hover_text(url)
+                                                                    .clicked()
+                                                                {
+                                                                    picked_url = Some(url.clone());
+                                                                }
+                                                                if ui.small_button("✕").clicked() {
+                                                                    remove_url = Some(url.clone());
+                                                                }
+                                                            });
+                                                        });
+                                                    }
+                                                });
+                                        });
+                                    if let Some(u) = picked_url {
+                                        self.settings_draft.server_url = u;
+                                    }
+                                    if let Some(u) = remove_url {
+                                        self.settings_draft.remove_recent_server(&u);
+                                    }
                                     ui.end_row();
                                 }
 
@@ -1708,7 +1773,7 @@ impl ZTermGuiApp {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings_draft.token)
                                         .password(true)
-                                        .desired_width(240.0),
+                                        .desired_width(320.0),
                                 );
                                 ui.end_row();
 
@@ -1974,6 +2039,10 @@ impl ZTermGuiApp {
             let theme_changed = self.settings_draft.theme != self.config.theme;
             let font_changed = self.settings_draft.font_family != self.config.font_family;
             self.config = self.settings_draft.clone();
+            self.config.server_url = GuiConfig::normalize_url(&self.config.server_url);
+            if self.config.server_url.is_empty() {
+                self.config.server_url = "http://127.0.0.1:7681".to_string();
+            }
             if self.config.extra_keys_layout != ExtraKeysLayout::Hidden {
                 self.config.last_extra_keys_layout = self.config.extra_keys_layout;
             }
