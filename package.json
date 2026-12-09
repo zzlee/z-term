@@ -1,6 +1,6 @@
 {
   "name": "z-term",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "A Termux-inspired WebUI terminal emulator with multi-session PTY support, slide-out session drawer, and sticky extra keys.",
   "main": "server.js",
   "type": "module",

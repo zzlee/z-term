@@ -38,7 +38,9 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci
+          chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper 2>/dev/null || true
 
       - name: Run tests
         run: npm test

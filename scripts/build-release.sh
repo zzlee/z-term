@@ -118,6 +118,7 @@ if [ "$REUSE_NODE_MODULES" -eq 1 ] && [ -d "$ROOT_DIR/node_modules" ]; then
 else
   (cd "$STAGE_DIR" && npm ci --omit=dev)
 fi
+chmod +x "$STAGE_DIR"/node_modules/node-pty/prebuilds/darwin-*/spawn-helper 2>/dev/null || true
 
 cat >"$STAGE_DIR/.zterm-release" <<EOF
 VERSION=$VERSION
