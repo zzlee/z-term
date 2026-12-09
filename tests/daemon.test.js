@@ -6,6 +6,7 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { startDaemon } from '../daemon.js';
 import { createAppServer } from '../server.js';
+import { buildPtyEnv } from '../src/pty-env.js';
 
 function waitForMessage(ws, predicate, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
@@ -329,4 +330,56 @@ test('z-termd auto-closes on clean exit 0 and restarts in place after non-zero e
     await daemon.closeDaemon();
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('buildPtyEnv strips systemd, z-term secrets, and node runner pollution', () => {
+  const baseEnv = {
+    HOME: '/home/tester',
+    USER: 'tester',
+    PATH: '/usr/bin:/bin',
+    LANG: 'C.UTF-8',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+    SSH_AUTH_SOCK: '/run/user/1000/ssh.sock',
+    JOURNAL_STREAM: '10:1234',
+    INVOCATION_ID: 'abc123',
+    MANAGERPID: '999',
+    SYSTEMD_EXEC_PID: '1001',
+    MEMORY_PRESSURE_WATCH: '/sys/fs/cgroup/pressure',
+    MEMORY_PRESSURE_WRITE: 'base64',
+    RUNTIME_DIRECTORY: '/run/user/1000/z-termd',
+    ZTERM_TOKEN: 'super-secret-token',
+    ZTERM_DAEMON_SOCK: '/run/user/1000/z-termd/daemon.sock',
+    ZTERM_PORT: '7681',
+    NODE_ENV: 'production',
+    npm_lifecycle_event: 'test',
+  };
+
+  const cleaned = buildPtyEnv('sess-42', baseEnv);
+  assert.equal(cleaned.HOME, '/home/tester');
+  assert.equal(cleaned.USER, 'tester');
+  assert.equal(cleaned.PATH, '/usr/bin:/bin');
+  assert.equal(cleaned.LANG, 'C.UTF-8');
+  assert.equal(cleaned.XDG_RUNTIME_DIR, '/run/user/1000');
+  assert.equal(cleaned.SSH_AUTH_SOCK, '/run/user/1000/ssh.sock');
+  assert.equal(cleaned.TERM, 'xterm-256color');
+  assert.equal(cleaned.COLORTERM, 'truecolor');
+  assert.equal(cleaned.ZTERM_SESSION, 'sess-42');
+
+  for (const key of [
+    'JOURNAL_STREAM',
+    'INVOCATION_ID',
+    'MANAGERPID',
+    'SYSTEMD_EXEC_PID',
+    'MEMORY_PRESSURE_WATCH',
+    'MEMORY_PRESSURE_WRITE',
+    'RUNTIME_DIRECTORY',
+    'ZTERM_TOKEN',
+    'ZTERM_DAEMON_SOCK',
+    'ZTERM_PORT',
+    'NODE_ENV',
+    'npm_lifecycle_event',
+  ]) {
+    assert.equal(Object.hasOwn(cleaned, key), false, `expected ${key} to be stripped`);
+  }
+  assert.equal(baseEnv.ZTERM_TOKEN, 'super-secret-token');
 });

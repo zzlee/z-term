@@ -17,6 +17,7 @@ ZTERM_PORT="${ZTERM_PORT:-7681}"
 ZTERM_TOKEN="${ZTERM_TOKEN:-}"
 ZTERM_NO_START="${ZTERM_NO_START:-0}"
 ZTERM_NO_SYSTEMD="${ZTERM_NO_SYSTEMD:-0}"
+ZTERM_INSTALL_GUI="${ZTERM_INSTALL_GUI:-auto}"
 
 log() {
   printf '[z-term] %s\n' "$*"
@@ -88,6 +89,10 @@ elif [ -n "$ZTERM_LOCAL_DIR" ]; then
   cp -R "$ZTERM_LOCAL_DIR/src" "$ZTERM_LOCAL_DIR/public" "$ZTERM_LOCAL_DIR/bin" "$SRC_DIR/"
   [ -d "$ZTERM_LOCAL_DIR/docs" ] && cp -R "$ZTERM_LOCAL_DIR/docs" "$SRC_DIR/"
   [ -d "$ZTERM_LOCAL_DIR/node_modules" ] && cp -R "$ZTERM_LOCAL_DIR/node_modules" "$SRC_DIR/"
+  if [ -x "$ZTERM_LOCAL_DIR/clients/rust-gui/target/release/z-term-gui" ]; then
+    cp "$ZTERM_LOCAL_DIR/clients/rust-gui/target/release/z-term-gui" "$SRC_DIR/bin/z-term-gui"
+    chmod +x "$SRC_DIR/bin/z-term-gui"
+  fi
 else
   archive_file="$WORK_DIR/z-term.tar.gz"
   downloaded=0
@@ -263,6 +268,7 @@ ENV_FILE="$ZTERM_HOME/env"
   printf 'ZTERM_REPO=%s\n' "$(sh_quote "$ZTERM_REPO")"
   printf 'ZTERM_REF=%s\n' "$(sh_quote "$ZTERM_REF")"
   printf 'ZTERM_NO_SYSTEMD=%s\n' "$(sh_quote "$ZTERM_NO_SYSTEMD")"
+  printf 'ZTERM_INSTALL_GUI=%s\n' "$(sh_quote "$ZTERM_INSTALL_GUI")"
 } >"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
@@ -279,6 +285,60 @@ ZTERM_HOME_VAL="$ZTERM_HOME" awk '
 ' "$APP_DIR/bin/z-term" >"${CLI_TARGET}.tmp.$$"
 chmod 755 "${CLI_TARGET}.tmp.$$"
 mv "${CLI_TARGET}.tmp.$$" "$CLI_TARGET"
+
+GUI_INSTALLED=0
+GUI_TARGET="$ZTERM_BIN_DIR/z-term-gui"
+install_gui_binary() {
+  src_bin="$1"
+  cp "$src_bin" "${GUI_TARGET}.tmp.$$"
+  chmod 755 "${GUI_TARGET}.tmp.$$"
+  mv -f "${GUI_TARGET}.tmp.$$" "$GUI_TARGET"
+  GUI_INSTALLED=1
+}
+
+if [ "$ZTERM_INSTALL_GUI" != "0" ]; then
+  if [ -f "$SRC_DIR/bin/z-term-gui" ]; then
+    install_gui_binary "$SRC_DIR/bin/z-term-gui"
+  elif [ -z "$ZTERM_ARCHIVE" ] && [ -z "$ZTERM_LOCAL_DIR" ] && [ "$OS" = "linux" ]; then
+    should_try_gui=0
+    if [ "$ZTERM_INSTALL_GUI" = "1" ]; then
+      should_try_gui=1
+    elif [ "$ZTERM_INSTALL_GUI" = "auto" ]; then
+      if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ] || [ -x "$GUI_TARGET" ]; then
+        should_try_gui=1
+      fi
+    fi
+    if [ "$should_try_gui" -eq 1 ]; then
+      if [ -n "$ZTERM_VERSION" ] && [ "$ZTERM_VERSION" != "latest" ]; then
+        gui_url="https://github.com/${ZTERM_REPO}/releases/download/${ZTERM_VERSION}/z-term-gui-${OS}-${ARCH}"
+      else
+        gui_url="https://github.com/${ZTERM_REPO}/releases/latest/download/z-term-gui-${OS}-${ARCH}"
+      fi
+      gui_dl="$WORK_DIR/z-term-gui"
+      if download_file "$gui_url" "$gui_dl" 2>/dev/null && [ -s "$gui_dl" ]; then
+        log "Downloaded prebuilt z-term-gui (${OS}-${ARCH})."
+        install_gui_binary "$gui_dl"
+      elif [ "$ZTERM_INSTALL_GUI" = "1" ] && command -v cargo >/dev/null 2>&1 && [ -f "$SRC_DIR/clients/rust-gui/Cargo.toml" ]; then
+        log "Building z-term-gui from source with cargo..."
+        if cargo build --release --manifest-path "$SRC_DIR/clients/rust-gui/Cargo.toml" &&
+          [ -x "$SRC_DIR/clients/rust-gui/target/release/z-term-gui" ]; then
+          install_gui_binary "$SRC_DIR/clients/rust-gui/target/release/z-term-gui"
+        else
+          log "Warning: cargo build failed for z-term-gui; continuing without GUI binary."
+        fi
+      else
+        log "Prebuilt z-term-gui not available for ${OS}-${ARCH}; skipping GUI install."
+      fi
+    fi
+  elif [ -z "$ZTERM_ARCHIVE" ] && [ "$ZTERM_INSTALL_GUI" = "1" ] && [ "$OS" = "linux" ] &&
+    command -v cargo >/dev/null 2>&1 && [ -f "$SRC_DIR/clients/rust-gui/Cargo.toml" ]; then
+    log "Building z-term-gui from source with cargo..."
+    if cargo build --release --manifest-path "$SRC_DIR/clients/rust-gui/Cargo.toml" &&
+      [ -x "$SRC_DIR/clients/rust-gui/target/release/z-term-gui" ]; then
+      install_gui_binary "$SRC_DIR/clients/rust-gui/target/release/z-term-gui"
+    fi
+  fi
+fi
 
 STARTED_MODE=""
 if [ "$ZTERM_NO_START" != "1" ]; then
@@ -321,6 +381,9 @@ printf '\n'
 log "Installed successfully!"
 printf '  App directory : %s\n' "$APP_DIR"
 printf '  CLI binary    : %s\n' "$CLI_TARGET"
+if [ "$GUI_INSTALLED" -eq 1 ]; then
+  printf '  GUI binary    : %s\n' "$GUI_TARGET"
+fi
 printf '  Config env    : %s\n' "$ENV_FILE"
 if [ -n "$STARTED_MODE" ]; then
   printf '  Running URL   : http://%s:%s (%s)\n' "$display_host" "$ZTERM_PORT" "$STARTED_MODE"

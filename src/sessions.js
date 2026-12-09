@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import pty from 'node-pty';
+import { buildPtyEnv } from './pty-env.js';
 import { ScrollbackBuffer } from './scrollback.js';
 
 const MAX_SCROLLBACK_CHARS = 128 * 1024;
@@ -272,13 +273,7 @@ export class SessionManager extends EventEmitter {
   }
 
   _buildPtyEnv(sessionId) {
-    return {
-      ...process.env,
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
-      LANG: process.env.LANG || 'en_US.UTF-8',
-      ZTERM_SESSION: sessionId,
-    };
+    return buildPtyEnv(sessionId);
   }
 
   _bindPtyEvents(session, ptyProcess) {

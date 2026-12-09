@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
+import { buildPtyEnv } from './src/pty-env.js';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { ScrollbackBuffer } from './src/scrollback.js';
 import { TerminalSnapshot } from './src/terminal-snapshot.js';
@@ -154,13 +155,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       : session.shell.endsWith('bash') || session.shell.endsWith('zsh')
         ? ['-l']
         : [];
-    const env = {
-      ...process.env,
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
-      LANG: process.env.LANG || 'en_US.UTF-8',
-      ZTERM_SESSION: session.id,
-    };
+    const env = buildPtyEnv(session.id);
     const ptyProcess = pty.spawn(session.shell, shellArgs, {
       name: 'xterm-256color',
       cols: session.cols,

@@ -47,17 +47,19 @@ curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | \
 - `ZTERM_HOST` (default `127.0.0.1`), `ZTERM_PORT` (default `7681`), `ZTERM_TOKEN` (default empty)
 - `ZTERM_HOME` (default `~/.local/share/z-term`), `ZTERM_BIN_DIR` (default `~/.local/bin`), `ZTERM_STATE_DIR` (default `~/.local/state/z-term`)
 - `ZTERM_VERSION` (install a tagged release tarball), `ZTERM_NO_START=1` (install only, no service/start), `ZTERM_NO_SYSTEMD=1` (skip systemd unit)
+- `ZTERM_INSTALL_GUI` (`auto` | `1` | `0`, default `auto`: installs prebuilt `z-term-gui` on Linux when running in a desktop session or already installed; set `1` to force installing/building, `0` to skip)
 
 Manage the installed service with `z-term`:
 
 ```bash
 z-term start            # Start z-term in the background (or via systemd)
 z-term run              # Run z-term server in the foreground
+z-term gui [args...]    # Launch the native z-term-gui desktop client
 z-term status           # Check running state, URL, and active sessions
 z-term logs             # Follow server logs
 z-term restart          # Restart web server (keeps z-termd PTY sessions alive)
 z-term stop [--all]     # Stop web server (--all also stops z-termd)
-z-term update           # Upgrade in place via install.sh
+z-term update           # Upgrade in place via install.sh (and update z-term-gui if enabled)
 z-term uninstall        # Remove z-term (--purge also deletes state/uploads)
 ```
 
@@ -77,6 +79,26 @@ npm start
 Open `http://127.0.0.1:7681` in your browser.
 
 For a fresh Ubuntu installation with Tailscale Serve, see [Tailnet-only deployment (繁體中文)](docs/deploy-tailscale.md) for a no-`sudo`, no-app-token setup.
+
+### Native Ubuntu Desktop Client (`z-term-gui`, Rust)
+
+For the lowest latency on Ubuntu desktop, `install.sh` / `z-term update` automatically installs the prebuilt native Rust GPU-accelerated GUI client (`clients/rust-gui`, powered by `eframe` + `alacritty_terminal`) when running in a Linux desktop session (`DISPLAY` or `WAYLAND_DISPLAY` set) or when `ZTERM_INSTALL_GUI=1` is passed:
+
+```bash
+ZTERM_INSTALL_GUI=1 z-term update
+z-term gui --url https://your-server.ts.net:7681
+```
+
+Or build from source directly:
+
+```bash
+cargo build --release --manifest-path clients/rust-gui/Cargo.toml
+install -Dm755 clients/rust-gui/target/release/z-term-gui ~/.local/bin/z-term-gui
+z-term-gui --url http://127.0.0.1:7681
+```
+
+- Connects to any local or remote Node.js `server.js` + `z-termd` backend over REST & WebSockets (`snapshot=1` + `since` delta).
+- Full Web App feature parity: multi-session sidebar, Termux Extra Keys bar (`default` / `coding` / `compact`, sticky `SHIFT`/`CTRL`/`ALT`, `Ctrl+Shift+K`), GNOME Wayland & X11 clipboard image/file paste upload, OSC 52 remote clipboard sync, native file picker (`上傳` button / right-click menu) + drag-and-drop upload, interactive shortcut recorder, font preset / visual bell / TUI mouse mode toggles, in-terminal search (`Ctrl+Shift+F`), themes, clickable URLs, bilingual `zh-TW`/`en`, and CJK + IME preedit alignment.
 
 ## CLI Options
 

@@ -20,6 +20,7 @@ _orig_token="${ZTERM_TOKEN-__UNSET__}"
 _orig_repo="${ZTERM_REPO-}"
 _orig_ref="${ZTERM_REF-}"
 _orig_no_systemd="${ZTERM_NO_SYSTEMD-}"
+_orig_install_gui="${ZTERM_INSTALL_GUI-}"
 
 if [ -f "$ZTERM_HOME/env" ]; then
   # shellcheck disable=SC1091
@@ -38,6 +39,7 @@ fi
 [ -n "$_orig_repo" ] && ZTERM_REPO="$_orig_repo"
 [ -n "$_orig_ref" ] && ZTERM_REF="$_orig_ref"
 [ -n "$_orig_no_systemd" ] && ZTERM_NO_SYSTEMD="$_orig_no_systemd"
+[ -n "$_orig_install_gui" ] && ZTERM_INSTALL_GUI="$_orig_install_gui"
 
 ZTERM_APP_DIR="${ZTERM_APP_DIR:-$ZTERM_HOME/app}"
 ZTERM_BIN_DIR="${ZTERM_BIN_DIR:-$HOME/.local/bin}"
@@ -50,6 +52,7 @@ ZTERM_TOKEN="${ZTERM_TOKEN:-}"
 ZTERM_REPO="${ZTERM_REPO:-zzlee/z-term}"
 ZTERM_REF="${ZTERM_REF:-main}"
 ZTERM_NO_SYSTEMD="${ZTERM_NO_SYSTEMD:-0}"
+ZTERM_INSTALL_GUI="${ZTERM_INSTALL_GUI:-auto}"
 
 if [ -z "${ZTERM_NODE_BIN:-}" ]; then
   if [ -x "$ZTERM_HOME/runtime/envs/zterm/bin/node" ]; then
@@ -322,8 +325,18 @@ cmd_update() {
     exit 1
   fi
   install_url="https://raw.githubusercontent.com/${ZTERM_REPO}/${ZTERM_REF}/install.sh"
-  export ZTERM_HOME ZTERM_BIN_DIR ZTERM_STATE_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN ZTERM_REPO ZTERM_REF ZTERM_NO_SYSTEMD
+  export ZTERM_HOME ZTERM_BIN_DIR ZTERM_STATE_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN ZTERM_REPO ZTERM_REF ZTERM_NO_SYSTEMD ZTERM_INSTALL_GUI
   curl -fsSL "$install_url" | sh
+}
+
+cmd_gui() {
+  gui_bin="$ZTERM_BIN_DIR/z-term-gui"
+  if [ -x "$gui_bin" ]; then
+    exec "$gui_bin" "$@"
+  fi
+  printf 'Error: z-term-gui is not installed at %s\n' "$gui_bin" >&2
+  printf 'Run: ZTERM_INSTALL_GUI=1 z-term update\n' >&2
+  exit 1
 }
 
 cmd_uninstall() {
@@ -346,7 +359,7 @@ cmd_uninstall() {
   fi
 
   rm -rf "$ZTERM_HOME"
-  rm -f "$ZTERM_BIN_DIR/z-term"
+  rm -f "$ZTERM_BIN_DIR/z-term" "$ZTERM_BIN_DIR/z-term-gui"
 
   if [ "$purge" -eq 1 ]; then
     rm -rf "$ZTERM_STATE_DIR"
@@ -370,6 +383,7 @@ Commands:
   status            Show service status, URL, and active session count
   logs              Follow service logs
   run [args...]     Run z-term server in the foreground
+  gui [args...]     Launch native z-term-gui desktop client
   update            Download and install the latest version
   uninstall [--purge]  Remove z-term (--purge also deletes state and uploads)
   help              Show this help message
@@ -383,6 +397,7 @@ fi
 
 case "$cmd" in
   run) cmd_run "$@" ;;
+  gui) cmd_gui "$@" ;;
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
   restart) cmd_restart "$@" ;;

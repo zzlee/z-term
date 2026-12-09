@@ -17,10 +17,13 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x64
+            build_gui: true
           - os: ubuntu-24.04-arm
             target: linux-arm64
+            build_gui: true
           - os: macos-latest
             target: darwin-arm64
+            build_gui: false
 
     runs-on: ${{ matrix.os }}
 
@@ -40,17 +43,38 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Setup Rust toolchain
+        if: matrix.build_gui
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust GUI tests
+        if: matrix.build_gui
+        run: cargo test --manifest-path clients/rust-gui/Cargo.toml
+
+      - name: Build Rust GUI release binary
+        if: matrix.build_gui
+        run: cargo build --release --manifest-path clients/rust-gui/Cargo.toml
+
+      - name: Build release archive (with GUI)
+        if: matrix.build_gui
+        run: ./scripts/build-release.sh --out dist --gui-bin clients/rust-gui/target/release/z-term-gui
+
       - name: Build release archive
+        if: ${{ !matrix.build_gui }}
         run: ./scripts/build-release.sh --out dist
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: z-term-${{ matrix.target }}
-          path: dist/z-term-*.tar.gz*
+          path: |
+            dist/z-term-*.tar.gz*
+            dist/z-term-gui-*
 
       - name: Publish GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/z-term-*.tar.gz*
+          files: |
+            dist/z-term-*.tar.gz*
+            dist/z-term-gui-*
