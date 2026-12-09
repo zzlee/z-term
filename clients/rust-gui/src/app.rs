@@ -1505,7 +1505,9 @@ impl ZTermGuiApp {
                     self.step_search(if shift { -1 } else { 1 });
                     resp.request_focus();
                 }
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                let modal_open =
+                    self.settings_open || self.auth_open || self.rename_target.is_some();
+                if !modal_open && ui.input(|i| i.key_pressed(Key::Escape)) {
                     self.search_open = false;
                     self.search_matches.clear();
                     self.search_idx = None;
@@ -1545,6 +1547,7 @@ impl ZTermGuiApp {
         let p = find_theme(&self.config.theme);
 
         if self.auth_open {
+            let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
             egui::Window::new(tr.auth_title)
                 .collapsible(false)
                 .resizable(false)
@@ -1559,8 +1562,15 @@ impl ZTermGuiApp {
                     if self.auth_error {
                         ui.colored_label(Color32::from_rgb(0xef, 0x53, 0x50), tr.auth_invalid);
                     }
-                    let submit = ui.button(tr.auth_unlock).clicked()
-                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                    let mut submit = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr.cancel).clicked() {
+                            close = true;
+                        }
+                        if ui.button(tr.auth_unlock).clicked() {
+                            submit = true;
+                        }
+                    });
                     if submit {
                         self.config.token = self.auth_token_input.trim().to_string();
                         let _ = self.config.save();
@@ -1573,10 +1583,14 @@ impl ZTermGuiApp {
                         self.client.start_events_loop();
                     }
                 });
+            if close {
+                self.auth_open = false;
+                self.auth_error = false;
+            }
         }
 
         if let Some(target_id) = self.rename_target.clone() {
-            let mut close = false;
+            let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
             let mut save = false;
             egui::Window::new(tr.rename_title)
                 .collapsible(false)
@@ -1614,7 +1628,9 @@ impl ZTermGuiApp {
         }
 
         if self.settings_open {
-            let mut close = false;
+            let was_recording = self.recording_shortcut.is_some();
+            let had_popup = ctx.memory(|m| m.any_popup_open());
+            let mut close = !was_recording && !had_popup && ctx.input(|i| i.key_pressed(Key::Escape));
             let mut apply = false;
             egui::Window::new(tr.settings_title)
                 .collapsible(false)
