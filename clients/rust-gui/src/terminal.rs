@@ -144,6 +144,92 @@ fn slice_utf16_from(text: &str, utf16_offset: u64) -> &str {
     ""
 }
 
+fn parse_trailing_csi(bytes: &[u8], end: usize) -> Option<(usize, u8, &[u8])> {
+    if end < 3 {
+        return None;
+    }
+    let final_byte = bytes[end - 1];
+    if !(0x40..=0x7e).contains(&final_byte) {
+        return None;
+    }
+    let mut i = end - 1;
+    while i > 0 && (0x20..=0x2f).contains(&bytes[i - 1]) {
+        i -= 1;
+    }
+    let params_end = i;
+    while i > 0 && (0x30..=0x3f).contains(&bytes[i - 1]) {
+        i -= 1;
+    }
+    if i >= 2 && bytes[i - 2] == 0x1b && bytes[i - 1] == b'[' {
+        Some((i - 2, final_byte, &bytes[i..params_end]))
+    } else {
+        None
+    }
+}
+
+/// Compensate for an upstream `@xterm/addon-serialize` bug where filling the bottom-right cell
+/// sets `lastCursorCol = cols` instead of `cols - 1`, emitting a `CSI <dx> D` sequence that is
+/// 1 column too large.
+fn advance_snapshot_with_cursor_fix(
+    term: &mut Term<TermEventProxy>,
+    processor: &mut Processor,
+    data: &str,
+) {
+    let bytes = data.as_bytes();
+    let mut pos = bytes.len();
+    while let Some((start, final_b, _)) = parse_trailing_csi(bytes, pos) {
+        match final_b {
+            b'G' | b'H' => {
+                processor.advance(term, bytes);
+                return;
+            }
+            b'm' | b'h' | b'l' => {
+                pos = start;
+            }
+            _ => break,
+        }
+    }
+    let cub_end = pos;
+    let Some((cub_start, b'D', cub_params)) = parse_trailing_csi(bytes, cub_end) else {
+        processor.advance(term, bytes);
+        return;
+    };
+    let dx = if cub_params.is_empty() {
+        1usize
+    } else {
+        let Ok(s) = std::str::from_utf8(cub_params) else {
+            processor.advance(term, bytes);
+            return;
+        };
+        let Ok(n) = s.parse::<usize>() else {
+            processor.advance(term, bytes);
+            return;
+        };
+        if n == 0 {
+            processor.advance(term, bytes);
+            return;
+        }
+        n
+    };
+    let vert_move = parse_trailing_csi(bytes, cub_start)
+        .filter(|(_, fb, _)| *fb == b'A' || *fb == b'B');
+    let split_pos = vert_move.map_or(cub_start, |(vs, _, _)| vs);
+
+    processor.advance(term, &bytes[..split_pos]);
+    if term.grid().cursor.input_needs_wrap {
+        if let Some((vs, _, _)) = vert_move {
+            processor.advance(term, &bytes[vs..cub_start]);
+        }
+        if dx > 1 {
+            let fix = format!("\x1b[{}D", dx - 1);
+            processor.advance(term, fix.as_bytes());
+        }
+        processor.advance(term, &bytes[cub_end..]);
+    } else {
+        processor.advance(term, &bytes[split_pos..]);
+    }
+}
+
 fn sanitize_visible_wide_chars(term: &mut Term<TermEventProxy>) {
     let screen_lines = term.screen_lines();
     let cols = term.columns();
@@ -281,12 +367,12 @@ impl TerminalEngine {
     pub fn apply_server_msg(&self, msg: &TermServerMsg) {
         match msg {
             TermServerMsg::Init {
+                session,
                 snapshot,
                 scrollback,
                 scrollback_prefix,
                 seq,
                 scrollback_start_seq,
-                ..
             } => {
                 let inner = &mut *self.inner.lock();
                 let has_seq = seq.zip(*scrollback_start_seq);
@@ -297,18 +383,47 @@ impl TerminalEngine {
                 if needs_reset {
                     if !scrollback.is_empty() || inner.initialized {
                         self.shared.replaying.store(true, Ordering::Release);
+                        let orig_dims = (inner.term.columns(), inner.term.screen_lines());
+                        let snap_dims = (*snapshot && session.cols >= 2 && session.rows >= 1)
+                            .then_some((session.cols as usize, session.rows as usize));
                         inner.term.reset_state();
                         inner.processor = Processor::new();
+                        if let Some((scols, srows)) = snap_dims {
+                            if orig_dims != (scols, srows) {
+                                inner.term.resize(TerminalSize {
+                                    cols: scols,
+                                    rows: srows,
+                                });
+                            }
+                        }
                         if let Some(prefix) = scrollback_prefix.as_deref() {
                             if !prefix.is_empty() {
                                 inner.processor.advance(&mut inner.term, prefix.as_bytes());
                             }
                         }
                         if !scrollback.is_empty() {
-                            inner.processor.advance(&mut inner.term, scrollback.as_bytes());
+                            if *snapshot {
+                                advance_snapshot_with_cursor_fix(
+                                    &mut inner.term,
+                                    &mut inner.processor,
+                                    scrollback,
+                                );
+                            } else {
+                                inner.processor.advance(&mut inner.term, scrollback.as_bytes());
+                            }
                         }
                         self.shared.replaying.store(false, Ordering::Release);
                         sanitize_visible_wide_chars(&mut inner.term);
+                        if snap_dims.is_some_and(|d| d != orig_dims)
+                            && orig_dims.0 >= 2
+                            && orig_dims.1 >= 1
+                        {
+                            inner.term.resize(TerminalSize {
+                                cols: orig_dims.0,
+                                rows: orig_dims.1,
+                            });
+                            sanitize_visible_wide_chars(&mut inner.term);
+                        }
                     }
                     inner.last_seq = seq.unwrap_or_else(|| scrollback.encode_utf16().count() as u64);
                 } else if let Some((s, start)) = has_seq {
@@ -761,5 +876,63 @@ mod tests {
         let e4 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
         e4.feed_raw_bytes("a測b\x1b[3G\x1b[1@".as_bytes());
         assert_row_consistent(&e4);
+    }
+
+    #[test]
+    fn fixes_serialize_addon_off_by_one_cursor_after_full_width_bottom_row() {
+        let engine = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        let mut sess = dummy_session();
+        sess.cols = 20;
+        sess.rows = 4;
+        // Replicates SerializeAddon output when row 2 fills col 19 (wrap pending) and emits CUB(18) instead of 17.
+        engine.apply_server_msg(&TermServerMsg::Init {
+            session: sess,
+            snapshot: true,
+            scrollback: "> \r\n--------------------\r\nabcde          12345\x1b[2A\x1b[18D\x1b[0m\x1b[?2004h".into(),
+            scrollback_prefix: None,
+            seq: Some(100),
+            scrollback_start_seq: Some(100),
+        });
+        let inner = engine.lock();
+        let pt = inner.term.renderable_content().cursor.point;
+        assert_eq!(pt.line, Line(0));
+        assert_eq!(pt.column, Column(2));
+    }
+
+    #[test]
+    fn does_not_shift_cursor_when_last_line_not_full_width_or_cha_present() {
+        let mut sess = dummy_session();
+        sess.cols = 20;
+        sess.rows = 4;
+
+        // Non-full-width last line (ends at col 18): CUB(17) stays unchanged -> col 2.
+        let e1 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        e1.apply_server_msg(&TermServerMsg::Init {
+            session: sess.clone(),
+            snapshot: true,
+            scrollback: "> \r\n--------------------\r\nabcde          1234\x1b[2A\x1b[17D\x1b[0m".into(),
+            scrollback_prefix: None,
+            seq: Some(100),
+            scrollback_start_seq: Some(100),
+        });
+        assert_eq!(
+            e1.lock().term.renderable_content().cursor.point.column,
+            Column(2)
+        );
+
+        // Full-width last line when server already appended CHA (\x1b[3G): do not double-shift.
+        let e2 = TerminalEngine::new(20, 4, 100, "termux", Arc::new(|| {}));
+        e2.apply_server_msg(&TermServerMsg::Init {
+            session: sess,
+            snapshot: true,
+            scrollback: "> \r\n--------------------\r\nabcde          12345\x1b[2A\x1b[18D\x1b[0m\x1b[3G\x1b[?2004h".into(),
+            scrollback_prefix: None,
+            seq: Some(100),
+            scrollback_start_seq: Some(100),
+        });
+        assert_eq!(
+            e2.lock().term.renderable_content().cursor.point.column,
+            Column(2)
+        );
     }
 }

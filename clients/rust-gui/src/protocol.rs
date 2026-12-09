@@ -175,6 +175,7 @@ pub fn encode_uri_component(s: &str) -> String {
 pub enum TermClientMsg<'a> {
     Input { data: &'a str },
     Resize { cols: u16, rows: u16 },
+    Ping,
 }
 
 pub fn normalize_base_url(raw: &str) -> Result<Url, url::ParseError> {

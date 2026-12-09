@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::connect_async;
@@ -356,13 +356,43 @@ impl BackendClient {
                 match connect_async(&url).await {
                     Ok((ws, _)) => {
                         client.emit(BackendEvent::EventsStatus(true));
-                        let (_, mut read) = ws.split();
-                        while let Some(Ok(msg)) = read.next().await {
-                            if let Message::Text(text) = msg {
-                                if let Ok(EventsServerMsg::Sessions { sessions }) =
-                                    serde_json::from_str::<EventsServerMsg>(&text)
-                                {
-                                    client.emit(BackendEvent::SessionsUpdated(sessions));
+                        let (mut write, mut read) = ws.split();
+                        let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+                        ping_interval.tick().await;
+                        let mut last_inbound = Instant::now();
+                        loop {
+                            tokio::select! {
+                                _ = ping_interval.tick() => {
+                                    if last_inbound.elapsed() >= Duration::from_secs(60) {
+                                        break;
+                                    }
+                                    if write.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                inbound = read.next() => {
+                                    match inbound {
+                                        Some(Ok(msg)) => {
+                                            last_inbound = Instant::now();
+                                            match msg {
+                                                Message::Text(text) => {
+                                                    if let Ok(EventsServerMsg::Sessions { sessions }) =
+                                                        serde_json::from_str::<EventsServerMsg>(&text)
+                                                    {
+                                                        client.emit(BackendEvent::SessionsUpdated(sessions));
+                                                    }
+                                                }
+                                                Message::Ping(data) => {
+                                                    if write.send(Message::Pong(data)).await.is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                                Message::Close(_) => break,
+                                                _ => {}
+                                            }
+                                        }
+                                        Some(Err(_)) | None => break,
+                                    }
                                 }
                             }
                         }
@@ -431,16 +461,36 @@ impl BackendClient {
                 match connect_async(&url).await {
                     Ok((ws, _)) => {
                         let (mut write, mut read) = ws.split();
-                        let (cols, rows) = engine.dims();
-                        if let Ok(json) = serde_json::to_string(&TermClientMsg::Resize { cols, rows }) {
-                            let _ = write.send(Message::Text(json.into())).await;
+                        let initial_size = client
+                            .conns
+                            .lock()
+                            .get(&sid)
+                            .and_then(|c| c.last_sent_size);
+                        if let Some((cols, rows)) = initial_size {
+                            if let Ok(json) = serde_json::to_string(&TermClientMsg::Resize { cols, rows }) {
+                                let _ = write.send(Message::Text(json.into())).await;
+                            }
                         }
+
+                        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+                        heartbeat.tick().await;
+                        let mut last_inbound = Instant::now();
 
                         loop {
                             tokio::select! {
                                 _ = &mut shutdown_rx => {
                                     let _ = write.close().await;
                                     break 'outer;
+                                }
+                                _ = heartbeat.tick() => {
+                                    if last_inbound.elapsed() >= Duration::from_secs(35) {
+                                        break;
+                                    }
+                                    if let Ok(json) = serde_json::to_string(&TermClientMsg::Ping) {
+                                        if write.send(Message::Text(json.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
                                 }
                                 outbound = out_rx.recv() => {
                                     let Some(msg) = outbound else { break 'outer; };
@@ -460,37 +510,48 @@ impl BackendClient {
                                 }
                                 inbound = read.next() => {
                                     match inbound {
-                                        Some(Ok(Message::Text(text))) => {
-                                            if let Ok(msg) = serde_json::from_str::<TermServerMsg>(&text) {
-                                                match msg {
-                                                    TermServerMsg::Init { .. } | TermServerMsg::Output { .. } => {
-                                                        engine.apply_server_msg(&msg);
+                                        Some(Ok(msg)) => {
+                                            last_inbound = Instant::now();
+                                            match msg {
+                                                Message::Text(text) => {
+                                                    if let Ok(msg) = serde_json::from_str::<TermServerMsg>(&text) {
+                                                        match msg {
+                                                            TermServerMsg::Init { .. } | TermServerMsg::Output { .. } => {
+                                                                engine.apply_server_msg(&msg);
+                                                            }
+                                                            TermServerMsg::Exit { exit_code, auto_closed } => {
+                                                                client.emit(BackendEvent::TermExit {
+                                                                    session_id: sid.clone(),
+                                                                    exit_code,
+                                                                    auto_closed,
+                                                                });
+                                                            }
+                                                            TermServerMsg::Meta { session } => {
+                                                                client.emit(BackendEvent::TermMeta {
+                                                                    session_id: sid.clone(),
+                                                                    session,
+                                                                });
+                                                            }
+                                                            TermServerMsg::Pong => {}
+                                                        }
                                                     }
-                                                    TermServerMsg::Exit { exit_code, auto_closed } => {
-                                                        client.emit(BackendEvent::TermExit {
-                                                            session_id: sid.clone(),
-                                                            exit_code,
-                                                            auto_closed,
-                                                        });
-                                                    }
-                                                    TermServerMsg::Meta { session } => {
-                                                        client.emit(BackendEvent::TermMeta {
-                                                            session_id: sid.clone(),
-                                                            session,
-                                                        });
-                                                    }
-                                                    TermServerMsg::Pong => {}
                                                 }
+                                                Message::Ping(data) => {
+                                                    if write.send(Message::Pong(data)).await.is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                                Message::Pong(_) => {}
+                                                Message::Close(frame) => {
+                                                    let code = frame.map(|f| u16::from(f.code)).unwrap_or(1006);
+                                                    if code == 4004 || code == 1000 {
+                                                        break 'outer;
+                                                    }
+                                                    break;
+                                                }
+                                                _ => {}
                                             }
                                         }
-                                        Some(Ok(Message::Close(frame))) => {
-                                            let code = frame.map(|f| u16::from(f.code)).unwrap_or(1006);
-                                            if code == 4004 || code == 1000 {
-                                                break 'outer;
-                                            }
-                                            break;
-                                        }
-                                        Some(Ok(_)) => {}
                                         Some(Err(_)) | None => break,
                                     }
                                 }
@@ -508,7 +569,7 @@ impl BackendClient {
 
                 tokio::select! {
                     _ = &mut shutdown_rx => break 'outer,
-                    _ = tokio::time::sleep(Duration::from_millis(800)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(400)) => {}
                 }
             }
 

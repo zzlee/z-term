@@ -200,6 +200,7 @@ pub struct ZTermGuiApp {
     last_ctrl_held_at: Option<Instant>,
     toast: Option<(String, Instant)>,
     last_dims: (u16, u16),
+    viewport_measured: bool,
     sidebar_hover_open: bool,
     sidebar_leave_at: Option<Instant>,
     sidebar_overlay_rect: Option<egui::Rect>,
@@ -292,6 +293,7 @@ impl ZTermGuiApp {
             last_ctrl_held_at: None,
             toast: None,
             last_dims: (80, 24),
+            viewport_measured: false,
             sidebar_hover_open: false,
             sidebar_leave_at: None,
             sidebar_overlay_rect: None,
@@ -331,7 +333,15 @@ impl ZTermGuiApp {
 
     fn ensure_runtime(&mut self, session_id: &str) -> &mut SessionRuntime {
         if !self.runtimes.contains_key(session_id) {
-            let (cols, rows) = self.last_dims;
+            let (cols, rows) = if self.viewport_measured {
+                self.last_dims
+            } else {
+                self.sessions
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .map(|s| (s.cols.max(2), s.rows.max(1)))
+                    .unwrap_or(self.last_dims)
+            };
             let engine = TerminalEngine::new(
                 cols as usize,
                 rows as usize,
@@ -368,7 +378,7 @@ impl ZTermGuiApp {
             rt.engine.clone()
         };
         let (cols, rows) = self.last_dims;
-        if engine.resize(cols, rows) {
+        if self.viewport_measured && engine.resize(cols, rows) {
             self.client.send_resize(&session_id, cols, rows);
         }
         self.client
@@ -2564,8 +2574,16 @@ impl eframe::App for ZTermGuiApp {
                         &mut rt.renderer_state,
                         &mut send_fn,
                     );
+                    let was_measured = self.viewport_measured;
                     self.last_dims = out.dims;
+                    self.viewport_measured = true;
                     if rt.engine.resize(out.dims.0, out.dims.1) {
+                        resized_dims = Some(out.dims);
+                    } else if !was_measured
+                        && active_meta
+                            .as_ref()
+                            .is_some_and(|m| m.cols != out.dims.0 || m.rows != out.dims.1)
+                    {
                         resized_dims = Some(out.dims);
                     }
                     ime_cursor_rect = out.cursor_rect;
@@ -2749,6 +2767,9 @@ impl eframe::App for ZTermGuiApp {
 
         self.draw_sidebar_overlay(ctx);
         self.draw_modals(ctx);
+        if self.active_session_id.is_some() && self.events_connected {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

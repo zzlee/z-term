@@ -67,6 +67,11 @@ export class TerminalSnapshot {
 
   _extraModesSuffix() {
     let suffix = '';
+    const buf = this.term.buffer?.active;
+    if (buf && buf.cursorX < this.term.cols) {
+      const col = Math.max(1, Math.min(this.term.cols, buf.cursorX + 1));
+      suffix += `\x1b[${col}G`;
+    }
     const encoding = this.term._core?.coreMouseService?.activeEncoding;
     if (encoding === 'SGR') {
       suffix += '\x1b[?1006h';

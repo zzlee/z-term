@@ -104,3 +104,22 @@ test('TerminalSnapshot recovers cleanly via rebuildSource after pending backlog 
   assert.equal(restored.modes.applicationCursorKeysMode, true);
   assert.equal(restored.buffer.active.getLine(0).translateToString(true), 'REBUILT_LINE');
 });
+
+test('TerminalSnapshot preserves exact cursorX when last row fills rightmost column', async (t) => {
+  const snap = new TerminalSnapshot({ cols: 20, rows: 4, scrollback: 50 });
+  t.after(() => snap.dispose());
+
+  // Prompt '>' at col 0, space at col 1, then bottom status bar filling all 20 cols (index 19),
+  // then CUU(2) + CUB(17) from col 19 to land at (row=0, col=2).
+  snap.write('> \r\n--------------------\r\nabcde' + ' '.repeat(10) + '12345\x1b[2A\x1b[17D');
+  const serialized = await snap.serialize({ scrollbackLines: 4 });
+
+  const restored = createRestoredTerminal(20, 4);
+  t.after(() => restored.dispose());
+  restored.write(serialized);
+  await flush(restored);
+
+  assert.equal(snap.term.buffer.active.cursorX, 2);
+  assert.equal(restored.buffer.active.cursorX, 2);
+  assert.equal(restored.buffer.active.cursorY, 0);
+});
