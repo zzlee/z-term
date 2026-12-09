@@ -1,10 +1,11 @@
 # z-term
 
-A Termux-inspired WebUI terminal emulator backed by real interactive PTY sessions (`node-pty`, WebSockets, and `xterm.js`).
+A Termux-inspired terminal manager backed by real interactive PTY sessions (`node-pty`, WebSockets, and `z-termd`), featuring both a responsive WebUI (`xterm.js`) and a native Linux GPU-accelerated Rust desktop client (`z-term-gui`).
 
 ## Features
 
 - **Web-Native PTY Persistence (`z-termd`)**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, and interactive shells. New sessions run directly in the standalone `z-termd` PTY daemon (`~/.local/state/z-term/daemon.sock`) with a scrollback ring capped at 524,288 UTF-16 code units (`seq` / `scrollbackStartSeq` delta replay), keeping `xterm.js` in its native `normal` buffer for smooth touch inertia scrolling and left-drag mouse selection even across `z-term` server restarts (existing legacy `zterm-*` `tmux` sessions are still discovered; opt into `z-termd` disablement with `ZTERM_DAEMON=0` or legacy `tmux` creation with `ZTERM_TMUX=1`).
+- **Native Rust Desktop Client (`z-term-gui`)**: Zero-overhead GPU-rendered terminal (`eframe` + `alacritty_terminal`) for Ubuntu/Linux Wayland & X11 desktops connecting to local or remote `z-term` servers with full WebUI feature parity, native Wayland/X11 clipboard image & file upload, OSC 52 clipboard sync, and CJK + IME preedit alignment.
 - **Termux Left Navigation Drawer**: Slide-out drawer (or swipe from left edge on touch devices) to view, switch, rename, close, or spawn new `Session` and `Failsafe` (`/bin/sh`) terminals.
 - **Termux Extra Keys Bar**: Iconic 2-row virtual key bar (`ESC`, `/`, `-`, `HOME`, `↑`, `END`, `PGUP`, `TAB`, `CTRL`, `ALT`, `←`, `↓`, `→`, `PGDN`) with sticky single-tap (`armed`) and double-tap / long-press (`locked`) `CTRL` and `ALT` modifiers, plus `Coding / Vim` and `Compact` layouts.
 - **Themes & Customization**: Termux Default (OLED black), Dracula, Tokyo Night, Gruvbox Dark, Nord, and Solarized Dark, plus font size, font family, cursor style/blink, visual bell, and Pure Termux Mode (hides the top bar).
@@ -80,36 +81,71 @@ Open `http://127.0.0.1:7681` in your browser.
 
 For a fresh Ubuntu installation with Tailscale Serve, see [Tailnet-only deployment (繁體中文)](docs/deploy-tailscale.md) for a no-`sudo`, no-app-token setup.
 
-### Native Ubuntu Desktop Client (`z-term-gui`, Rust)
+## Native Desktop Client (`z-term-gui`, Rust)
 
-For desktop clients connecting to a remote `z-term` server (no Node.js, server, or `systemd` service installed on the desktop), install `z-term-gui` standalone:
+`z-term-gui` is a native Linux (Wayland & X11) GPU-accelerated desktop client (`clients/rust-gui`, built with `eframe` + `alacritty_terminal`) that connects over HTTP REST + WebSockets (`snapshot=1` + `since` delta) to any local or remote `z-term` server.
+
+### Standalone One-Line Install (GUI Only — Linux `x64` / `arm64`)
+
+Use this on laptops or workstations connecting to a remote `z-term` server. It installs **only** the desktop client—no Node.js, server, `z-termd`, or `systemd` service is installed:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install-gui.sh | sh
-z-term-gui --url https://your-server.ts.net:7681
 ```
 
-- Installs `~/.local/bin/z-term-gui` (and an application launcher entry under `~/.local/share/applications/z-term-gui.desktop`; pass `ZTERM_DESKTOP_ENTRY=0` to skip).
-- Optional overrides: `ZTERM_VERSION=v1.1.0`, `ZTERM_BIN_DIR`, or `ZTERM_UNINSTALL=1` to remove.
-- If `install-gui.sh` cannot find a prebuilt release binary on GitHub and `cargo` is installed locally, it automatically builds `clients/rust-gui` from source.
+Uninstall standalone GUI client + desktop launcher entry:
 
-Or update together with the server CLI via `install.sh` / `z-term update`:
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install-gui.sh | ZTERM_UNINSTALL=1 sh
+```
+
+What `install-gui.sh` does:
+- Downloads the prebuilt `z-term-gui-linux-x64` / `z-term-gui-linux-arm64` binary from GitHub Releases, verifies its `.sha256` checksum, and installs it to `~/.local/bin/z-term-gui`.
+- Creates a desktop application entry at `~/.local/share/applications/z-term-gui.desktop` (set `ZTERM_DESKTOP_ENTRY=0` to skip).
+- Optional overrides: `ZTERM_VERSION=v1.1.1`, `ZTERM_BIN_DIR`, `ZTERM_DESKTOP_ENTRY=0`, `ZTERM_UNINSTALL=1`.
+- If no matching prebuilt GitHub Release binary is available and `cargo` is installed locally, `install-gui.sh` automatically builds `clients/rust-gui` from source.
+
+### Install Together with `z-term` Server CLI
+
+On a Linux desktop (`DISPLAY` or `WAYLAND_DISPLAY` set), `install.sh` and `z-term update` automatically install `z-term-gui` alongside `z-term` (force with `ZTERM_INSTALL_GUI=1`, disable with `ZTERM_INSTALL_GUI=0`):
 
 ```bash
 ZTERM_INSTALL_GUI=1 z-term update
 z-term gui --url https://your-server.ts.net:7681
 ```
 
-Or build from source directly:
+### Build from Source
 
 ```bash
 cargo build --release --manifest-path clients/rust-gui/Cargo.toml
 install -Dm755 clients/rust-gui/target/release/z-term-gui ~/.local/bin/z-term-gui
-z-term-gui --url http://127.0.0.1:7681
 ```
 
-- Connects to any local or remote Node.js `server.js` + `z-termd` backend over REST & WebSockets (`snapshot=1` + `since` delta).
-- Full Web App feature parity: multi-session sidebar, Termux Extra Keys bar (`default` / `coding` / `compact`, sticky `SHIFT`/`CTRL`/`ALT`, `Ctrl+Shift+K`), GNOME Wayland & X11 clipboard image/file paste upload, OSC 52 remote clipboard sync, native file picker (`上傳` button / right-click menu) + drag-and-drop upload, interactive shortcut recorder, font preset / visual bell / TUI mouse mode toggles, in-terminal search (`Ctrl+Shift+F`), themes, clickable URLs, bilingual `zh-TW`/`en`, and CJK + IME preedit alignment.
+### Running & Configuration
+
+```bash
+z-term-gui --url https://your-server.ts.net:7681 --token my-secret
+```
+
+- `--url` (or `ZTERM_URL`): `z-term` backend HTTP/HTTPS base URL (defaults to `~/.config/z-term/gui.json` or `http://127.0.0.1:7681`).
+- `--token` (or `ZTERM_TOKEN`): Optional access token if the server sets `ZTERM_TOKEN` (can also be entered in the UI auth modal).
+- Settings and recent server bookmarks are saved in `~/.config/z-term/gui.json`.
+
+### Desktop Features & Default Shortcuts
+
+- **Clipboard & File Upload**: GNOME Wayland (`wl_data_device`) & X11 clipboard screenshot/image and `text/uri-list` file paste upload (`POST /api/upload`), OSC 52 remote-to-local clipboard sync, native file picker (`Upload` button / right-click menu via `zenity`/`kdialog`), and drag-and-drop upload.
+- **Full WebUI Feature Parity**: Multi-session sidebar (click to switch, `✎` rename, `✕` close, `↻` restart exited), Termux Extra Keys bar (`default` / `coding` / `compact`, sticky `SHIFT`/`CTRL`/`ALT`), CJK + IME preedit alignment (including hidden-cursor TUIs like `pi`), all 6 themes, monospace font presets, visual bell toggle, TUI mouse passthrough (`Shift` override), `Ctrl+Click` URL opening, in-terminal search (`Ctrl+Shift+F`), interactive shortcut recorder, `Esc` to close dialogs, and bilingual `zh-TW`/`en` UI.
+
+| Action | Default Shortcut |
+| --- | --- |
+| New terminal session | `Ctrl+Shift+T` |
+| Previous / Next session | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` |
+| Switch to session 1–9 | `Ctrl+Shift+1..9` or `Alt+1..9` |
+| Copy selection / Paste (text, image, file) | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Find in terminal | `Ctrl+Shift+F` |
+| Toggle sidebar / Pure mode / Extra Keys | `Ctrl+B` / `Ctrl+Shift+M` / `Ctrl+Shift+K` |
+| Zoom In / Out / Reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Scroll PageUp / PageDown / Top / Bottom | `Shift+PageUp` / `PageDown` / `Home` / `End` |
 
 ## CLI Options
 
@@ -126,4 +162,5 @@ node server.js --port 7681 --host 127.0.0.1 --cwd ~ --token my-secret
 
 ```bash
 npm test
+cargo test --manifest-path clients/rust-gui/Cargo.toml
 ```
