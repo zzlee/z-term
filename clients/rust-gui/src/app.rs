@@ -1312,21 +1312,21 @@ impl ZTermGuiApp {
                                 Stroke::NONE
                             };
 
-                            egui::Frame::new()
-                                .fill(card_fill)
-                                .stroke(border)
-                                .corner_radius(6)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        let btns_w = if s.alive { 54.0 } else { 78.0 };
-                                        let info_w = (ui.available_width() - btns_w).max(60.0);
-                                        let info_resp = ui
-                                            .allocate_ui_with_layout(
-                                                egui::vec2(info_w, 0.0),
-                                                Layout::top_down(Align::LEFT),
-                                                |ui| {
+                            ui.push_id(&s.id, |ui| {
+                                egui::Frame::new()
+                                    .fill(card_fill)
+                                    .stroke(border)
+                                    .corner_radius(6)
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            let btns_w = if s.alive { 54.0 } else { 78.0 };
+                                            let info_w = (ui.available_width() - btns_w).max(60.0);
+                                            let info_resp = ui
+                                                .vertical(|ui| {
+                                                    ui.set_min_width(info_w);
+                                                    ui.set_max_width(info_w);
                                                     ui.label(
                                                         RichText::new(format!(
                                                             "[{}] {}",
@@ -1354,38 +1354,56 @@ impl ZTermGuiApp {
                                                             .size(11.0)
                                                             .color(p.ui_muted),
                                                     );
-                                                },
-                                            )
-                                            .response
-                                            .interact(egui::Sense::click())
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                                })
+                                                .response;
 
-                                        let mut action_clicked = false;
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui.small_button("✕").on_hover_text(tr.close).clicked() {
-                                                kill_req = Some(s.id.clone());
-                                                action_clicked = true;
-                                            }
-                                            if ui.small_button("✎").on_hover_text(tr.rename).clicked() {
-                                                rename_req = Some((s.id.clone(), s.name.clone()));
-                                                action_clicked = true;
-                                            }
-                                            if !s.alive
-                                                && ui
-                                                    .small_button("↻")
-                                                    .on_hover_text(tr.restart)
-                                                    .clicked()
-                                            {
-                                                restart_req = Some(s.id.clone());
-                                                action_clicked = true;
+                                            let click_resp = ui
+                                                .interact(
+                                                    info_resp.rect,
+                                                    ui.id().with("select_session"),
+                                                    egui::Sense::click(),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                            let mut action_clicked = false;
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button("✕")
+                                                        .on_hover_text(tr.close)
+                                                        .clicked()
+                                                    {
+                                                        kill_req = Some(s.id.clone());
+                                                        action_clicked = true;
+                                                    }
+                                                    if ui
+                                                        .small_button("✎")
+                                                        .on_hover_text(tr.rename)
+                                                        .clicked()
+                                                    {
+                                                        rename_req =
+                                                            Some((s.id.clone(), s.name.clone()));
+                                                        action_clicked = true;
+                                                    }
+                                                    if !s.alive
+                                                        && ui
+                                                            .small_button("↻")
+                                                            .on_hover_text(tr.restart)
+                                                            .clicked()
+                                                    {
+                                                        restart_req = Some(s.id.clone());
+                                                        action_clicked = true;
+                                                    }
+                                                },
+                                            );
+
+                                            if !action_clicked && click_resp.clicked() {
+                                                switch_to = Some(s.id.clone());
                                             }
                                         });
-
-                                        if !action_clicked && info_resp.clicked() {
-                                            switch_to = Some(s.id.clone());
-                                        }
                                     });
-                                });
+                            });
                             ui.add_space(3.0);
                         }
                     });
