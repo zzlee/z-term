@@ -9,6 +9,7 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -46,6 +47,7 @@ enum OutboundMsg {
 }
 
 struct TermConn {
+    conn_id: u64,
     out_tx: mpsc::UnboundedSender<OutboundMsg>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     last_sent_size: Option<(u16, u16)>,
@@ -60,6 +62,7 @@ pub struct BackendClient {
     auth: Arc<RwLock<(String, String)>>,
     conns: Arc<Mutex<HashMap<String, TermConn>>>,
     events_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    next_conn_id: Arc<AtomicU64>,
 }
 
 impl BackendClient {
@@ -82,6 +85,7 @@ impl BackendClient {
             auth: Arc::new(RwLock::new((base_url, token))),
             conns: Arc::new(Mutex::new(HashMap::new())),
             events_task: Arc::new(Mutex::new(None)),
+            next_conn_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -353,8 +357,8 @@ impl BackendClient {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     continue;
                 };
-                match connect_async(&url).await {
-                    Ok((ws, _)) => {
+                match tokio::time::timeout(Duration::from_secs(10), connect_async(&url)).await {
+                    Ok(Ok((ws, _))) => {
                         client.emit(BackendEvent::EventsStatus(true));
                         let (mut write, mut read) = ws.split();
                         let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
@@ -397,7 +401,7 @@ impl BackendClient {
                             }
                         }
                     }
-                    Err(tokio_tungstenite::tungstenite::Error::Http(resp))
+                    Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
                         if resp.status() == StatusCode::UNAUTHORIZED =>
                     {
                         client.emit(BackendEvent::EventsStatus(false));
@@ -405,7 +409,7 @@ impl BackendClient {
                         tokio::time::sleep(Duration::from_secs(4)).await;
                         continue;
                     }
-                    Err(_) => {}
+                    _ => {}
                 }
                 client.emit(BackendEvent::EventsStatus(false));
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -430,9 +434,11 @@ impl BackendClient {
         let out_tx_for_pty = out_tx.clone();
         engine.set_pty_sender(Some(pty_tx));
 
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         self.conns.lock().insert(
             session_id.to_string(),
             TermConn {
+                conn_id,
                 out_tx,
                 shutdown_tx: Some(shutdown_tx),
                 last_sent_size: None,
@@ -458,8 +464,8 @@ impl BackendClient {
                     break;
                 };
 
-                match connect_async(&url).await {
-                    Ok((ws, _)) => {
+                match tokio::time::timeout(Duration::from_secs(10), connect_async(&url)).await {
+                    Ok(Ok((ws, _))) => {
                         let (mut write, mut read) = ws.split();
                         let initial_size = client
                             .conns
@@ -468,11 +474,15 @@ impl BackendClient {
                             .and_then(|c| c.last_sent_size);
                         if let Some((cols, rows)) = initial_size {
                             if let Ok(json) = serde_json::to_string(&TermClientMsg::Resize { cols, rows }) {
-                                let _ = write.send(Message::Text(json.into())).await;
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    write.send(Message::Text(json.into())),
+                                )
+                                .await;
                             }
                         }
 
-                        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+                        let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
                         heartbeat.tick().await;
                         let mut last_inbound = Instant::now();
 
@@ -483,11 +493,17 @@ impl BackendClient {
                                     break 'outer;
                                 }
                                 _ = heartbeat.tick() => {
-                                    if last_inbound.elapsed() >= Duration::from_secs(35) {
+                                    if last_inbound.elapsed() >= Duration::from_secs(25) {
                                         break;
                                     }
                                     if let Ok(json) = serde_json::to_string(&TermClientMsg::Ping) {
-                                        if write.send(Message::Text(json.into())).await.is_err() {
+                                        if !matches!(
+                                            tokio::time::timeout(
+                                                Duration::from_secs(10),
+                                                write.send(Message::Text(json.into())),
+                                            ).await,
+                                            Ok(Ok(()))
+                                        ) {
                                             break;
                                         }
                                     }
@@ -503,7 +519,13 @@ impl BackendClient {
                                         }
                                     };
                                     if let Ok(json) = payload {
-                                        if write.send(Message::Text(json.into())).await.is_err() {
+                                        if !matches!(
+                                            tokio::time::timeout(
+                                                Duration::from_secs(10),
+                                                write.send(Message::Text(json.into())),
+                                            ).await,
+                                            Ok(Ok(()))
+                                        ) {
                                             break;
                                         }
                                     }
@@ -537,7 +559,13 @@ impl BackendClient {
                                                     }
                                                 }
                                                 Message::Ping(data) => {
-                                                    if write.send(Message::Pong(data)).await.is_err() {
+                                                    if !matches!(
+                                                        tokio::time::timeout(
+                                                            Duration::from_secs(10),
+                                                            write.send(Message::Pong(data)),
+                                                        ).await,
+                                                        Ok(Ok(()))
+                                                    ) {
                                                         break;
                                                     }
                                                 }
@@ -558,13 +586,13 @@ impl BackendClient {
                             }
                         }
                     }
-                    Err(tokio_tungstenite::tungstenite::Error::Http(resp))
+                    Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
                         if resp.status() == StatusCode::UNAUTHORIZED =>
                     {
                         client.emit(BackendEvent::AuthRequired);
                         break 'outer;
                     }
-                    Err(_) => {}
+                    _ => {}
                 }
 
                 tokio::select! {
@@ -574,8 +602,11 @@ impl BackendClient {
             }
 
             pty_forward.abort();
-            engine.set_pty_sender(None);
-            client.conns.lock().remove(&sid);
+            let mut conns = client.conns.lock();
+            if conns.get(&sid).is_some_and(|c| c.conn_id == conn_id) {
+                conns.remove(&sid);
+                engine.set_pty_sender(None);
+            }
         });
     }
 

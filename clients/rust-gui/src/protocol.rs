@@ -94,7 +94,7 @@ pub enum EventsServerMsg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TermServerMsg {
     Init {
         session: SessionInfo,
@@ -277,6 +277,7 @@ mod tests {
             "type": "init",
             "snapshot": true,
             "scrollback": "hi",
+            "scrollbackPrefix": "\u001b[?2004h",
             "seq": 10,
             "scrollbackStartSeq": 10,
             "session": { "id": "d1", "index": 1, "name": "Session 1", "alive": true, "cols": 80, "rows": 24 }
@@ -287,15 +288,30 @@ mod tests {
                 session,
                 snapshot,
                 scrollback,
+                scrollback_prefix,
                 seq,
-                ..
+                scrollback_start_seq,
             } => {
                 assert_eq!(session.id, "d1");
                 assert!(snapshot);
                 assert_eq!(scrollback, "hi");
+                assert_eq!(scrollback_prefix.as_deref(), Some("\x1b[?2004h"));
                 assert_eq!(seq, Some(10));
+                assert_eq!(scrollback_start_seq, Some(10));
             }
             _ => panic!("expected init"),
+        }
+
+        let exit_raw = r#"{"type":"exit","exitCode":2,"autoClosed":true}"#;
+        match serde_json::from_str::<TermServerMsg>(exit_raw).unwrap() {
+            TermServerMsg::Exit {
+                exit_code,
+                auto_closed,
+            } => {
+                assert_eq!(exit_code, Some(2));
+                assert!(auto_closed);
+            }
+            _ => panic!("expected exit"),
         }
     }
 

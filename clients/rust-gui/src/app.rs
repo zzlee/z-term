@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-const BACKGROUND_IDLE_DISCONNECT: Duration = Duration::from_secs(15);
+const BACKGROUND_IDLE_DISCONNECT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {

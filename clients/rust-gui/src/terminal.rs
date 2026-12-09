@@ -378,6 +378,7 @@ impl TerminalEngine {
                 let has_seq = seq.zip(*scrollback_start_seq);
                 let needs_reset = *snapshot
                     || !inner.initialized
+                    || has_seq.is_none()
                     || has_seq.is_some_and(|(s, start)| inner.last_seq < start || inner.last_seq > s);
 
                 if needs_reset {
@@ -934,5 +935,36 @@ mod tests {
             e2.lock().term.renderable_content().cursor.point.column,
             Column(2)
         );
+    }
+
+    #[test]
+    fn applies_json_delta_init_with_camel_case_scrollback_start_seq() {
+        let engine = TerminalEngine::new(80, 24, 100, "termux", Arc::new(|| {}));
+        let mut sess = dummy_session();
+        sess.cols = 80;
+        sess.rows = 24;
+        engine.apply_server_msg(&TermServerMsg::Init {
+            session: sess,
+            snapshot: true,
+            scrollback: "hello".into(),
+            scrollback_prefix: None,
+            seq: Some(5),
+            scrollback_start_seq: Some(0),
+        });
+        assert_eq!(engine.line_text(Line(0)), "hello");
+
+        let delta_json = r#"{
+            "type": "init",
+            "snapshot": false,
+            "scrollback": " world",
+            "seq": 11,
+            "scrollbackStartSeq": 5,
+            "session": { "id": "s1", "index": 1, "name": "Session 1", "alive": true, "cols": 80, "rows": 24 }
+        }"#;
+        let msg: TermServerMsg = serde_json::from_str(delta_json).expect("deserialize delta init");
+        engine.apply_server_msg(&msg);
+
+        assert_eq!(engine.line_text(Line(0)), "hello world");
+        assert_eq!(engine.last_seq(), Some(11));
     }
 }
