@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install-gui.sh | 
 What `install-gui.sh` does:
 - Downloads the prebuilt `z-term-gui-linux-x64` / `z-term-gui-linux-arm64` binary from GitHub Releases, verifies its `.sha256` checksum, and installs it to `~/.local/bin/z-term-gui`.
 - Creates a desktop application entry at `~/.local/share/applications/z-term-gui.desktop` (set `ZTERM_DESKTOP_ENTRY=0` to skip).
-- Optional overrides: `ZTERM_VERSION=v1.1.2`, `ZTERM_BIN_DIR`, `ZTERM_DESKTOP_ENTRY=0`, `ZTERM_UNINSTALL=1`.
+- Optional overrides: `ZTERM_VERSION=v1.1.3`, `ZTERM_BIN_DIR`, `ZTERM_DESKTOP_ENTRY=0`, `ZTERM_UNINSTALL=1`.
 - If no matching prebuilt GitHub Release binary is available and `cargo` is installed locally, `install-gui.sh` automatically builds `clients/rust-gui` from source.
 
 ### Install Together with `z-term` Server CLI
