@@ -41,7 +41,7 @@ pub fn encode_key(key: Key, mods: Modifiers, mode: TermMode) -> Option<String> {
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
 
     // Ctrl+A..Z and common Ctrl symbols
-    if mods.ctrl && !mods.command && !mods.mac_cmd {
+    if mods.ctrl && !mods.mac_cmd {
         let ch = match key {
             Key::A => Some('\x01'),
             Key::B => Some('\x02'),
@@ -282,5 +282,28 @@ mod tests {
             .as_deref(),
             Some("\x1b[<0;5;10m")
         );
+    }
+
+    #[test]
+    fn encodes_ctrl_keys_with_linux_command_modifier() {
+        let linux_ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        for (key, expected) in [
+            (Key::D, "\x04"),
+            (Key::U, "\x15"),
+            (Key::F, "\x06"),
+            (Key::R, "\x12"),
+            (Key::W, "\x17"),
+            (Key::L, "\x0c"),
+            (Key::OpenBracket, "\x1b"),
+            (Key::Space, "\x00"),
+        ] {
+            assert_eq!(
+                encode_key(key, linux_ctrl, TermMode::NONE).as_deref(),
+                Some(expected),
+                "key {key:?} with CTRL|COMMAND must encode control byte"
+            );
+        }
+
+        assert!(encode_key(Key::D, Modifiers::MAC_CMD, TermMode::NONE).is_none());
     }
 }

@@ -423,6 +423,7 @@ impl BackendClient {
         session_id: &str,
         engine: TerminalEngine,
         scrollback_lines: usize,
+        initial_size: Option<(u16, u16)>,
     ) {
         if self.conns.lock().contains_key(session_id) {
             return;
@@ -441,7 +442,7 @@ impl BackendClient {
                 conn_id,
                 out_tx,
                 shutdown_tx: Some(shutdown_tx),
-                last_sent_size: None,
+                last_sent_size: initial_size,
             },
         );
 

@@ -92,7 +92,7 @@ async fn connects_to_real_node_backend_and_renders_pty_output() {
     .expect("session created event");
 
     let engine = TerminalEngine::new(80, 24, 2000, "termux", Arc::new(|| {}));
-    client.ensure_term_connected(&session.id, engine.clone(), 500);
+    client.ensure_term_connected(&session.id, engine.clone(), 500, Some((80, 24)));
 
     let init_deadline = Instant::now() + Duration::from_secs(5);
     while !engine.is_initialized() {

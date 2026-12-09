@@ -377,12 +377,17 @@ impl ZTermGuiApp {
             rt.inactive_since = None;
             rt.engine.clone()
         };
-        let (cols, rows) = self.last_dims;
-        if self.viewport_measured && engine.resize(cols, rows) {
+        let initial_size = self.viewport_measured.then_some(self.last_dims);
+        self.client.ensure_term_connected(
+            &session_id,
+            engine.clone(),
+            scrollback_lines,
+            initial_size,
+        );
+        if let Some((cols, rows)) = initial_size {
+            engine.resize(cols, rows);
             self.client.send_resize(&session_id, cols, rows);
         }
-        self.client
-            .ensure_term_connected(&session_id, engine, scrollback_lines);
         self.update_window_title(ctx);
         if self.search_open {
             self.run_search(false);
@@ -449,6 +454,7 @@ impl ZTermGuiApp {
                                     &id,
                                     rt.engine.clone(),
                                     self.config.scrollback_lines.min(2000),
+                                    self.viewport_measured.then_some(self.last_dims),
                                 );
                             }
                         }
@@ -974,6 +980,8 @@ impl ZTermGuiApp {
             .map(|rt| rt.engine.mode())
             .unwrap_or_default();
 
+        let mut sent_ctrl_c = false;
+        let mut sent_ctrl_x = false;
         for (idx, ev) in events.iter().enumerate() {
             if consumed_indices.contains(&idx) {
                 continue;
@@ -1031,6 +1039,11 @@ impl ZTermGuiApp {
                         );
                     if force_key_encode {
                         if let Some(seq) = encode_key(*key, effective_mods, mode) {
+                            if seq == "\x03" {
+                                sent_ctrl_c = true;
+                            } else if seq == "\x18" {
+                                sent_ctrl_x = true;
+                            }
                             if sticky_active {
                                 self.sticky_shift = false;
                                 self.sticky_ctrl = false;
@@ -1114,7 +1127,7 @@ impl ZTermGuiApp {
                         .is_some_and(|rt| rt.engine.has_selection());
                     if mods.shift || has_sel {
                         self.copy_selection(ctx);
-                    } else {
+                    } else if !sent_ctrl_c {
                         if let Some(rt) = self.runtimes.get(&sid) {
                             rt.engine.scroll_to_bottom();
                         }
@@ -1122,10 +1135,12 @@ impl ZTermGuiApp {
                     }
                 }
                 Event::Cut => {
-                    if let Some(rt) = self.runtimes.get(&sid) {
-                        rt.engine.scroll_to_bottom();
+                    if !sent_ctrl_x {
+                        if let Some(rt) = self.runtimes.get(&sid) {
+                            rt.engine.scroll_to_bottom();
+                        }
+                        self.client.send_input(&sid, "\x18".to_string());
                     }
-                    self.client.send_input(&sid, "\x18".to_string());
                 }
                 Event::Paste(text) => {
                     self.paste_handled_for_press = true;
@@ -2594,18 +2609,10 @@ impl eframe::App for ZTermGuiApp {
                         &mut rt.renderer_state,
                         &mut send_fn,
                     );
-                    let was_measured = self.viewport_measured;
                     self.last_dims = out.dims;
                     self.viewport_measured = true;
-                    if rt.engine.resize(out.dims.0, out.dims.1) {
-                        resized_dims = Some(out.dims);
-                    } else if !was_measured
-                        && active_meta
-                            .as_ref()
-                            .is_some_and(|m| m.cols != out.dims.0 || m.rows != out.dims.1)
-                    {
-                        resized_dims = Some(out.dims);
-                    }
+                    rt.engine.resize(out.dims.0, out.dims.1);
+                    resized_dims = Some(out.dims);
                     ime_cursor_rect = out.cursor_rect;
                     want_paste = out.wants_paste;
                     want_copy = out.copy_selection;
