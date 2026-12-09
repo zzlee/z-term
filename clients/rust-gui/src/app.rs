@@ -2723,6 +2723,7 @@ impl eframe::App for ZTermGuiApp {
         if let Some((msg, at)) = &self.toast {
             if at.elapsed() < Duration::from_secs(2) {
                 egui::Area::new(egui::Id::new("toast_hud"))
+                    .order(egui::Order::Foreground)
                     .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -48.0])
                     .interactable(false)
                     .show(ctx, |ui| {
@@ -2732,7 +2733,12 @@ impl eframe::App for ZTermGuiApp {
                             .corner_radius(16)
                             .inner_margin(egui::Margin::symmetric(14, 6))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(msg).size(12.0).color(p.ui_text));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(msg).size(12.0).color(p.ui_text),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
                             });
                     });
                 ctx.request_repaint_after(Duration::from_millis(250));
