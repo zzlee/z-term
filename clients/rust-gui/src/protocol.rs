@@ -158,6 +158,9 @@ pub enum TermServerMsg {
     Meta {
         session: SessionInfo,
     },
+    InputError {
+        message: String,
+    },
     Pong,
 }
 

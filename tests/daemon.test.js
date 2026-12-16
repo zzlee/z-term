@@ -101,7 +101,7 @@ async function connectMcp(tmpDir, socketPath) {
   return client;
 }
 
-test('MCP sessions are visible in the GUI and controlled only through MCP', { timeout: 15000 }, async () => {
+test('GUI input and resize coexist with MCP tools and personal sessions', { timeout: 15000 }, async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-mcp-test-'));
   const socketPath = path.join(tmpDir, 'daemon.sock');
   const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
@@ -142,7 +142,7 @@ test('MCP sessions are visible in the GUI and controlled only through MCP', { ti
       name: 'Task 1',
       taskId: 'ZT-1',
       command: '/bin/sh',
-      args: ['-c', 'stty -echo; printf "agent ready\\n"; while IFS= read -r line; do printf "[%s]\\n" "$line"; done'],
+      args: ['-c', 'stty -echo; printf "agent ready\\n"; while IFS= read -r line; do stty size; printf "[%s]\\n" "$line"; done'],
     };
     const { session } = await call('create_session', options);
     assert.equal(session.managed, true);
@@ -158,11 +158,12 @@ test('MCP sessions are visible in the GUI and controlled only through MCP', { ti
 
     ws = new WebSocket(`${srv.wsBaseUrl}/ws/term/${session.id}`);
     await collectOutputUntil(ws, 'agent ready');
-    const guiPong = waitForMessage(ws, (msg) => msg.type === 'pong');
-    ws.send(JSON.stringify({ type: 'input', data: 'forbidden-input\r' }));
+    const guiResize = waitForMessage(ws, (msg) => msg.type === 'meta' && msg.session.cols === 35);
     ws.send(JSON.stringify({ type: 'resize', cols: 35, rows: 8 }));
-    ws.send(JSON.stringify({ type: 'ping' }));
-    await guiPong;
+    assert.equal((await guiResize).session.rows, 8);
+    const direct = collectOutputUntil(ws, '[gui-input]');
+    ws.send(JSON.stringify({ type: 'input', data: 'gui-input\r' }));
+    await direct;
 
     const args = { sessionId: session.id, requestId: 'input-1', text: 'managed-output', submit: true };
     const output = collectOutputUntil(ws, '[managed-output]');
@@ -174,9 +175,11 @@ test('MCP sessions are visible in the GUI and controlled only through MCP', { ti
     assert.equal((await tool('send_input', { ...args, text: 'different' })).isError, true);
     const rendered = await call('read_session', { sessionId: session.id });
     assert.equal(rendered.format, 'text');
-    assert.equal(rendered.session.cols, 80);
+    assert.equal(rendered.session.cols, 35);
+    assert.equal(rendered.session.rows, 8);
+    assert.match(rendered.text, /8 35/);
     assert.equal(rendered.text.match(/\[managed-output\]/g)?.length, 1);
-    assert.doesNotMatch(rendered.text, /forbidden-input/);
+    assert.match(rendered.text, /\[gui-input\]/);
     const bounded = await call('read_session', { sessionId: session.id, since: 0, maxChars: 8 });
     assert.equal(bounded.format, 'ansi');
     assert.equal(bounded.nextSeq, 8);

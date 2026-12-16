@@ -60,7 +60,7 @@ export function formatPtyMeta(session, tr) {
 export function describeSessionIndicators(session, tr) {
   const owner = getSessionOwner(session);
   const ownerLabel = owner === 'managed'
-    ? (tr?.ownerManaged || tr?.managedSession || 'z-tasks controlled · read-only')
+    ? (tr?.ownerManaged || tr?.managedSession || 'Managed by z-tasks')
     : (tr?.ownerPersonal || 'Personal session');
   const taskState = sessionTaskState(session);
   const taskLabel = taskState ? formatTaskStateLabel(taskState, tr) : '';

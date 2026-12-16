@@ -32,7 +32,7 @@ After upgrading an existing installation, an already-running daemon may still be
 | `send_input` | Takes `sessionId`, `requestId`, raw `text`, and optional `submit: true` to append Enter. Acknowledges writing to the PTY. Use a new request ID for each intentional write. |
 | `rename_session`, `resize_session`, `restart_session`, `close_session` | Control the managed session. Closing removes it and its terminal output from the daemon. |
 
-The web UI and native GUI show managed sessions as read-only. Sessions created in either GUI are personal and accessible for control only through the ordinary z-term interface. The MCP server connects through a Unix socket restricted to the daemon's Unix account; give the MCP configuration to a client you trust to run commands as that account.
+The WebUI and native GUI support keyboard input, shortcuts, paste and viewport resizing for managed sessions through the same z-term access boundary as personal sessions. Concurrent viewers and MCP clients share one PTY input stream. GUI writes are sent once, with an error shown if the daemon rejects a write or its acknowledgment is lost. A single managed GUI input message can contain up to 1 MiB of UTF-8 text. Sessions created in either GUI are personal and accessible for control only through the ordinary z-term interface. The MCP server connects through a Unix socket restricted to the daemon's Unix account; give the MCP configuration to a client you trust to run commands as that account.
 
 A managed title beginning with `[待複核]` opens a review strip in either GUI. Accept or request changes, with optional feedback. Each session records one decision, and both GUIs update immediately. Review records are kept in the `<daemon socket path>.reviews` directory. The stdio MCP tool reads them after the session closes or either server restarts, and while the daemon is offline.
 
@@ -124,7 +124,7 @@ curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install-gui.sh | 
 What `install-gui.sh` does:
 - Downloads the prebuilt `z-term-gui-linux-x64` / `z-term-gui-linux-arm64` binary from GitHub Releases, verifies its `.sha256` checksum, and installs it to `~/.local/bin/z-term-gui`.
 - Creates a desktop application entry at `~/.local/share/applications/z-term-gui.desktop` (set `ZTERM_DESKTOP_ENTRY=0` to skip).
-- Optional overrides: `ZTERM_VERSION=v1.1.8`, `ZTERM_BIN_DIR`, `ZTERM_DESKTOP_ENTRY=0`, `ZTERM_UNINSTALL=1`.
+- Optional overrides: `ZTERM_VERSION=v1.1.9`, `ZTERM_BIN_DIR`, `ZTERM_DESKTOP_ENTRY=0`, `ZTERM_UNINSTALL=1`.
 - If no matching prebuilt GitHub Release binary is available and `cargo` is installed locally, `install-gui.sh` automatically builds `clients/rust-gui` from source.
 
 ### Install Together with `z-term` Server CLI

@@ -375,6 +375,9 @@ impl ZTermGuiApp {
             return;
         }
         if let Some(prev_id) = self.active_session_id.take() {
+            if self.session_is_managed(&prev_id) {
+                self.client.clear_resize_target(&prev_id);
+            }
             if let Some(prev) = self.runtimes.get_mut(&prev_id) {
                 prev.inactive_since = Some(Instant::now());
             }
@@ -387,6 +390,7 @@ impl ZTermGuiApp {
             rt.inactive_since = None;
             rt.engine.clone()
         };
+        // Managed sessions measure after layout (the review strip can change height).
         let initial_size = (self.viewport_measured && !self.session_is_managed(&session_id))
             .then_some(self.last_dims);
         self.client.ensure_term_connected(
@@ -571,6 +575,10 @@ impl ZTermGuiApp {
                 BackendEvent::Toast(msg) => {
                     self.show_toast(msg);
                 }
+                BackendEvent::TermInputError(message) => {
+                    let label = self.tr().terminal_input_failed;
+                    self.show_toast(format!("{label}: {message}"));
+                }
                 BackendEvent::TermExit {
                     session_id,
                     exit_code,
@@ -596,7 +604,7 @@ impl ZTermGuiApp {
                     self.update_window_title(ctx);
                 }
                 BackendEvent::UploadedPaths { session_id, paths } => {
-                    if !paths.is_empty() && !self.session_is_managed(&session_id) {
+                    if !paths.is_empty() {
                         let count = paths.len();
                         let joined = format!("{} ", paths.join(" "));
                         self.client.send_input(&session_id, joined);
@@ -655,9 +663,6 @@ impl ZTermGuiApp {
         let Some(id) = self.active_session_id.clone() else {
             return;
         };
-        if self.session_is_managed(&id) {
-            return;
-        }
         let Some(mode) = self.runtimes.get(&id).map(|rt| rt.engine.mode()) else {
             return;
         };
@@ -741,9 +746,6 @@ impl ZTermGuiApp {
         let Some(sid) = self.active_session_id.clone() else {
             return;
         };
-        if self.session_is_managed(&sid) {
-            return;
-        }
         let tx = self.file_picker_tx.clone();
         let repaint = Arc::clone(&self.repaint);
         let missing_msg = self.tr().toast_picker_missing.to_string();
@@ -1018,12 +1020,6 @@ impl ZTermGuiApp {
         let Some(sid) = self.active_session_id.clone() else {
             return;
         };
-        if self.session_is_managed(&sid) {
-            if events.iter().any(|event| matches!(event, Event::Copy)) {
-                self.copy_selection(ctx);
-            }
-            return;
-        }
         let active_alive = self
             .sessions
             .iter()
@@ -1049,7 +1045,9 @@ impl ZTermGuiApp {
                     ..
                 } => {
                     if !active_alive && *key == Key::Enter && modifiers.is_none() {
-                        self.client.restart_session(sid.clone());
+                        if !self.session_is_managed(&sid) {
+                            self.client.restart_session(sid.clone());
+                        }
                         continue;
                     }
 
@@ -2552,9 +2550,6 @@ impl ZTermGuiApp {
         if self.config.extra_keys_layout == ExtraKeysLayout::Hidden || self.active_session_id.is_none() {
             return;
         }
-        if self.active_session_id.as_deref().is_some_and(|id| self.session_is_managed(id)) {
-            return;
-        }
         let rows = layout_rows(self.config.extra_keys_layout);
         if rows.is_empty() {
             return;
@@ -2707,7 +2702,6 @@ impl eframe::App for ZTermGuiApp {
                 };
 
                 let active_meta = self.sessions.iter().find(|s| s.id == sid).cloned();
-                let managed = active_meta.as_ref().is_some_and(|session| session.managed);
                 self.draw_review_strip(ui, active_meta.as_ref());
                 let theme = find_theme(&self.config.theme);
                 let font_size = self.config.font_size;
@@ -2733,11 +2727,7 @@ impl eframe::App for ZTermGuiApp {
                 let mut ime_cursor_rect = None;
 
                 if let Some(rt) = self.runtimes.get_mut(&sid) {
-                    let mut send_fn = |data: String| {
-                        if !managed {
-                            pending_pty.push(data);
-                        }
-                    };
+                    let mut send_fn = |data: String| pending_pty.push(data);
                     let out = render_terminal(
                         ui,
                         &rt.engine,
@@ -2747,7 +2737,7 @@ impl eframe::App for ZTermGuiApp {
                         cursor_blink,
                         bell_visual,
                         copy_on_select,
-                        mouse_mode && !managed,
+                        mouse_mode,
                         has_focus,
                         modal_open || pointer_over_sidebar_overlay,
                         &self.search_matches,
@@ -2759,10 +2749,8 @@ impl eframe::App for ZTermGuiApp {
                     );
                     self.last_dims = out.dims;
                     self.viewport_measured = true;
-                    if !managed {
-                        rt.engine.resize(out.dims.0, out.dims.1);
-                        resized_dims = Some(out.dims);
-                    }
+                    rt.engine.resize(out.dims.0, out.dims.1);
+                    resized_dims = Some(out.dims);
                     ime_cursor_rect = out.cursor_rect;
                     want_paste = out.wants_paste;
                     want_copy = out.copy_selection;

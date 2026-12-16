@@ -158,6 +158,9 @@ const MAX_BACKGROUND_PENDING_CHARS = 128 * 1024;
 const MAX_WEBGL_CONTEXTS = 4;
 const DESKTOP_PIN_MIN_WIDTH = 768;
 const DESKTOP_PIN_MEDIA = '(min-width: 768px)';
+const SIDEBAR_MIN_WIDTH = 240;
+const SIDEBAR_MIN_TERMINAL_WIDTH = 420;
+const SIDEBAR_KEY_STEP = 16;
 
 const DEFAULT_SETTINGS = {
   language: 'zh-TW',
@@ -172,6 +175,7 @@ const DEFAULT_SETTINGS = {
   mouseMode: false,
   minimalBar: false,
   sidebarPinned: false,
+  sidebarWidth: 280,
   shortcuts: DEFAULT_BINDINGS,
 };
 
@@ -238,6 +242,9 @@ class ZTermApp {
     this.deferredInstallPrompt = null;
     this.desktopPinMedia = window.matchMedia?.(DESKTOP_PIN_MEDIA) || null;
     this.drawerOpen = false;
+    this.sidebarWidth = null;
+    this.sidebarMaxWidth = null;
+    this.sidebarDrag = null;
 
     // Selection & modifier states: 'off' | 'armed' | 'locked'
     this.selectionMode = false;
@@ -252,6 +259,7 @@ class ZTermApp {
       drawerBackdrop: document.getElementById('drawer-backdrop'),
       drawerToggleBtn: document.getElementById('drawer-toggle-btn'),
       drawerPinBtn: document.getElementById('drawer-pin-btn'),
+      drawerResize: document.getElementById('drawer-resize'),
       drawerPinLabel: document.getElementById('drawer-pin-label'),
       drawerCloseBtn: document.getElementById('drawer-close-btn'),
       floatingDrawerBtn: document.getElementById('floating-drawer-btn'),
@@ -380,6 +388,10 @@ class ZTermApp {
     this.el.floatingDrawerBtn.title = tr.drawerOpenTitle;
     this.el.floatingDrawerBtn.setAttribute('aria-label', tr.drawerOpenTitle);
     this.updateDrawerPinUI();
+    if (this.el.drawerResize) {
+      this.el.drawerResize.setAttribute('aria-label', tr.drawerResizeLabel);
+      this.el.drawerResize.title = tr.drawerResizeHint;
+    }
     this.el.activeSessionPill.title = tr.sessionPillTitle;
     this.el.drawerSectionLabel.textContent = tr.sessionsSection;
     this.el.drawerKeyboardBtn.textContent = tr.keyboardBtn;
@@ -794,7 +806,6 @@ class ZTermApp {
 
     const term = new Terminal({
       theme: theme.xterm,
-      disableStdin: Boolean(session?.managed),
       fontSize: this.settings.fontSize,
       fontFamily: this.settings.fontFamily,
       cursorStyle: this.settings.cursorStyle,
@@ -823,11 +834,11 @@ class ZTermApp {
     term.unicode.activeVersion = '11';
 
     term.open(paneEl);
-    if (session?.managed) term.resize(session.cols, session.rows);
-    else fitAddon.fit();
+    fitAddon.fit();
 
     const rt = {
       id: sessionId,
+      managed: Boolean(session?.managed),
       paneEl,
       term,
       fitAddon,
@@ -877,7 +888,7 @@ class ZTermApp {
 
     // OSC 52 clipboard sync (for tmux / neovim / remote tools)
     term.parser.registerOscHandler(52, (data) => {
-      if (term.options.disableStdin) return true;
+      if (rt.managed) return true;
       const idx = data.indexOf(';');
       if (idx === -1) return false;
       const b64 = data.slice(idx + 1).trim();
@@ -1004,7 +1015,7 @@ class ZTermApp {
     ws.addEventListener('open', () => {
       if (!rt.disposed && rt.ws === ws && rt.id === this.activeSessionId) {
         // Fit before initial history is parsed, avoiding a reflow of that history.
-        this.fitTerminalRuntime(rt);
+        rt.fitAddon.fit();
         this.sendTerminalSize(rt);
       }
     });
@@ -1017,9 +1028,8 @@ class ZTermApp {
       } catch {
         return;
       }
-      if (msg.type === 'init' && msg.session?.managed) {
-        rt.term.options.disableStdin = true;
-        rt.term.resize(msg.session.cols, msg.session.rows);
+      if (msg.type === 'init') {
+        rt.managed = Boolean(msg.session?.managed);
       }
       if (msg.type === 'init' || msg.type === 'output') {
         if (rt.id === this.activeSessionId) {
@@ -1027,6 +1037,8 @@ class ZTermApp {
         } else {
           this.queueBackgroundMessage(rt, msg);
         }
+      } else if (msg.type === 'inputError') {
+        this.showToast(this.t().toastInputFailed(msg.message));
       } else if (msg.type === 'exit') {
         const s = this.sessions.find((item) => item.id === rt.id);
         if (s) {
@@ -1040,7 +1052,6 @@ class ZTermApp {
           this.showToast(this.t().toastExited(msg.exitCode));
         }
       } else if (msg.type === 'meta' && msg.session) {
-        if (msg.session.managed) rt.term.resize(msg.session.cols, msg.session.rows);
         const idx = this.sessions.findIndex((item) => item.id === rt.id);
         if (idx !== -1) {
           if (this.sessions[idx].review) {
@@ -1092,6 +1103,8 @@ class ZTermApp {
     if (!sessionId) return;
     const previous = this.runtimes.get(this.activeSessionId);
     if (previous && previous.id !== sessionId) {
+      // Another viewer may resize this PTY while it is in the background.
+      if (previous.managed) previous.lastSentSize = null;
       clearTimeout(previous.idleDisconnectTimer);
       previous.idleDisconnectTimer = setTimeout(() => {
         previous.idleDisconnectTimer = null;
@@ -1196,8 +1209,6 @@ class ZTermApp {
     this.el.activeSessionLabel.textContent = `[${active.index}] ${name}`;
     this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || this.t().shellFallback) : this.t().exited;
     if (active.managed) this.el.activeProcessBadge.textContent += ` · ${this.t().managedSession}`;
-    this.el.pasteBtn.disabled = Boolean(active.managed);
-    this.el.uploadBtn.disabled = Boolean(active.managed);
     const rt = this.runtimes.get(active.id);
     document.title = rt?.title ? `${rt.title} — z-term` : `${name} — z-term`;
     this.updateExitedBanner();
@@ -1546,8 +1557,8 @@ class ZTermApp {
 
   sendInput(rt, data, { fromExtraKeys = false } = {}) {
     const meta = this.sessions.find((s) => s.id === rt.id);
-    if (meta?.managed) return;
     if (meta && !meta.alive) {
+      if (meta.managed) return;
       const usesDefault = this.settings.shortcuts.restartSession === DEFAULT_SHORTCUTS.terminal.restartSession;
       if ((fromExtraKeys || usesDefault) && (data === '\r' || data === '\n')) {
         this.restartSession(rt.id);
@@ -1566,7 +1577,7 @@ class ZTermApp {
 
   sendTerminalSize(rt) {
     if (rt.ws?.readyState !== WebSocket.OPEN) return;
-    if (this.sessions.some((session) => session.id === rt.id && session.managed)) return;
+    if (rt.id !== this.activeSessionId) return;
     const { cols, rows } = rt.term;
     if (rt.lastSentSize?.cols === cols && rt.lastSentSize.rows === rows) return;
     rt.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
@@ -1575,12 +1586,6 @@ class ZTermApp {
 
   fitActiveTerminal() {
     this.scheduleTerminalFrame({ fit: true });
-  }
-
-  fitTerminalRuntime(rt) {
-    const session = this.sessions.find((entry) => entry.id === rt.id);
-    if (session?.managed) rt.term.resize(session.cols, session.rows);
-    else rt.fitAddon.fit();
   }
 
   scheduleTerminalFrame({ fit = false, redraw = false, selection = false } = {}) {
@@ -1597,7 +1602,7 @@ class ZTermApp {
       const rt = this.runtimes.get(this.activeSessionId);
       if (!rt) return;
       if (fit) {
-        this.fitTerminalRuntime(rt);
+        rt.fitAddon.fit();
         this.sendTerminalSize(rt);
       }
       if (redraw) rt.term.refresh(0, rt.term.rows - 1);
@@ -1644,8 +1649,7 @@ class ZTermApp {
 
   async uploadAndInsertFiles(files) {
     const rt = this.runtimes.get(this.activeSessionId);
-    if (!rt || !files || files.length === 0
-      || this.sessions.some((session) => session.id === rt.id && session.managed)) return;
+    if (!rt || !files || files.length === 0) return;
     const list = Array.from(files);
     const uploadedPaths = [];
 
@@ -1707,8 +1711,12 @@ class ZTermApp {
 
     try {
       const text = await navigator.clipboard.readText();
-      if (text) {
-        this.sendInput(rt, text);
+      if (text && !rt.disposed && rt.id === this.activeSessionId) {
+        if (rt.managed) {
+          rt.term.paste(text);
+        } else {
+          this.sendInput(rt, text);
+        }
         rt.term.focus();
       }
     } catch {
@@ -2227,6 +2235,123 @@ class ZTermApp {
     this.el.floatingDrawerBtn?.setAttribute('aria-expanded', String(visible));
     this.el.floatingDrawerBtn?.classList.toggle('hidden', !minimal || pinned);
     this.updateDrawerPinUI();
+    this.syncSidebarWidth(visible);
+  }
+
+  syncSidebarWidth(visible) {
+    const { drawer, drawerResize } = this.el;
+    if (!drawerResize) return;
+    const desktop = this.isDesktopPinViewport() && !this.isCoarsePointer();
+    const max = desktop ? window.innerWidth - SIDEBAR_MIN_TERMINAL_WIDTH : null;
+    if (this.sidebarDrag && (!visible || max !== this.sidebarMaxWidth)) {
+      this.finishSidebarDrag();
+    }
+    this.sidebarMaxWidth = max;
+    drawerResize.classList.toggle('hidden', !desktop || !visible);
+    if (!desktop) {
+      drawer.style.removeProperty('--sidebar-width');
+      this.sidebarWidth = null;
+      return;
+    }
+    drawerResize.setAttribute('aria-valuemin', String(SIDEBAR_MIN_WIDTH));
+    drawerResize.setAttribute('aria-valuemax', String(max));
+    if (!this.sidebarDrag) this.renderSidebarWidth(this.preferredSidebarWidth());
+  }
+
+  preferredSidebarWidth() {
+    const width = this.settings.sidebarWidth;
+    return Number.isFinite(width) && width >= SIDEBAR_MIN_WIDTH ? width : DEFAULT_SETTINGS.sidebarWidth;
+  }
+
+  renderSidebarWidth(width) {
+    const next = Math.max(SIDEBAR_MIN_WIDTH, Math.min(this.sidebarMaxWidth, Math.round(width)));
+    if (next === this.sidebarWidth) return;
+    this.sidebarWidth = next;
+    this.el.drawer.style.setProperty('--sidebar-width', `${next}px`);
+    this.el.drawerResize.setAttribute('aria-valuenow', String(next));
+  }
+
+  saveSidebarWidth() {
+    this.settings.sidebarWidth = this.sidebarWidth;
+    saveSettings(this.settings);
+  }
+
+  finishSidebarDrag(clientX) {
+    const drag = this.sidebarDrag;
+    if (!drag) return;
+    this.sidebarDrag = null;
+    if (drag.frame !== null) cancelAnimationFrame(drag.frame);
+    const { app, drawerResize } = this.el;
+    if (drawerResize.hasPointerCapture(drag.id)) drawerResize.releasePointerCapture(drag.id);
+    app.classList.remove('sidebar-resizing');
+
+    if (clientX === undefined) {
+      this.renderSidebarWidth(this.preferredSidebarWidth());
+    } else {
+      this.renderSidebarWidth(drag.width + clientX - drag.startX);
+      if (this.sidebarWidth !== drag.width) this.saveSidebarWidth();
+    }
+    if (this.isSidebarPinned()) this.fitActiveTerminal();
+  }
+
+  bindSidebarResize() {
+    const handle = this.el.drawerResize;
+    if (!handle) return;
+
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.pointerType === 'touch' || this.sidebarDrag) return;
+      event.preventDefault();
+      handle.focus({ preventScroll: true });
+      handle.setPointerCapture(event.pointerId);
+      this.sidebarDrag = {
+        id: event.pointerId, width: this.sidebarWidth, startX: event.clientX, frame: null,
+      };
+      this.el.app.classList.add('sidebar-resizing');
+    });
+    handle.addEventListener('pointermove', (event) => {
+      const drag = this.sidebarDrag;
+      if (drag?.id !== event.pointerId) return;
+      drag.clientX = event.clientX;
+      if (drag.frame !== null) return;
+      // Coalesce pointer events. The terminal container observer limits xterm reflow.
+      drag.frame = requestAnimationFrame(() => {
+        drag.frame = null;
+        this.renderSidebarWidth(drag.width + drag.clientX - drag.startX);
+      });
+    });
+    handle.addEventListener('pointerup', (event) => {
+      if (this.sidebarDrag?.id === event.pointerId) this.finishSidebarDrag(event.clientX);
+    });
+    for (const type of ['pointercancel', 'lostpointercapture']) {
+      handle.addEventListener(type, (event) => {
+        if (this.sidebarDrag?.id === event.pointerId) this.finishSidebarDrag();
+      });
+    }
+    handle.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === 'Escape' && this.sidebarDrag) {
+        this.finishSidebarDrag();
+      } else {
+        if (this.sidebarDrag) return;
+        const previous = this.sidebarWidth;
+        let width;
+        switch (event.key) {
+          case 'ArrowLeft': width = previous - SIDEBAR_KEY_STEP; break;
+          case 'ArrowRight': width = previous + SIDEBAR_KEY_STEP; break;
+          case 'Home': width = SIDEBAR_MIN_WIDTH; break;
+          case 'End': width = this.sidebarMaxWidth; break;
+          default: return;
+        }
+        this.renderSidebarWidth(width);
+        if (this.sidebarWidth !== previous) this.saveSidebarWidth();
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    const syncWidth = () => this.syncSidebarWidth(this.isSidebarPinned() || this.drawerOpen);
+    window.addEventListener('resize', syncWidth);
+    window.matchMedia?.('(pointer: coarse)')?.addEventListener?.('change', syncWidth);
   }
 
   toggleSidebarPin() {
@@ -2866,6 +2991,7 @@ class ZTermApp {
     this.el.drawerPinBtn?.addEventListener('click', () => this.toggleSidebarPin());
     this.el.drawerCloseBtn.addEventListener('click', () => this.closeDrawer());
     this.el.drawerBackdrop.addEventListener('click', () => this.closeDrawer());
+    this.bindSidebarResize();
 
     const handleDesktopPinMediaChange = () => {
       if (this.isSidebarPinned()) {
@@ -3123,11 +3249,16 @@ class ZTermApp {
       if (event.persisted) redrawOnResume();
     });
 
-    // Width changes reflow xterm's history. Fit once after resize/keyboard animation settles.
-    let resizeTimer;
+    // Width changes reflow xterm's history. Limit fits during a sidebar drag,
+    // and wait for other viewport changes (such as keyboard animation) to settle.
+    let resizeTimer = null;
     const scheduleResponsiveFit = () => {
+      if (this.sidebarDrag && resizeTimer !== null) return;
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => this.fitActiveTerminal(), 100);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        this.fitActiveTerminal();
+      }, 100);
     };
     const resizeObserver = new ResizeObserver(scheduleResponsiveFit);
     resizeObserver.observe(this.el.terminalContainer);

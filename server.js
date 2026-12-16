@@ -490,8 +490,23 @@ export function createAppServer({
 
   termWss.on('connection', async (ws, req, sessionId) => {
     const isDaemonSession = Boolean(daemonClient?.hasSession(sessionId));
+    let session;
+    let inputFailed = false;
 
+    const failInput = (err) => {
+      if (inputFailed || ws.readyState !== ws.OPEN) return;
+      inputFailed = true;
+      ws.send(JSON.stringify({ type: 'inputError', message: err.message }));
+      // A timed-out write may already have reached the PTY. The client
+      // reconnects without replaying writes from this connection.
+      ws.close(1013, 'Terminal input failed');
+    };
+
+    // Wait for the daemon's attachment metadata, including for frames sent
+    // immediately after upgrade (for example the viewer's initial resize).
+    ws.pause();
     ws.on('message', (raw) => {
+      if (!session || inputFailed || ws.readyState !== ws.OPEN) return;
       let msg;
       try {
         msg = JSON.parse(raw.toString());
@@ -501,7 +516,13 @@ export function createAppServer({
       if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        if (isDaemonSession) {
+        if (isDaemonSession && session.managed) {
+          try {
+            daemonClient.writeManagedSession(sessionId, msg.data).catch(failInput);
+          } catch (err) {
+            failInput(err);
+          }
+        } else if (isDaemonSession) {
           daemonClient.writeSession(sessionId, msg.data);
         } else {
           manager.writeSession(sessionId, msg.data);
@@ -533,7 +554,7 @@ export function createAppServer({
       const maxChars = params.get('maxChars');
       const snapshot = params.get('snapshot') === '1';
       const scrollbackLines = params.get('scrollbackLines');
-      const session = isDaemonSession
+      session = isDaemonSession
         ? await daemonClient.attachClient(sessionId, ws, {
           since: since === null ? undefined : Number(since),
           maxChars: maxChars === null ? undefined : Number(maxChars),
@@ -546,6 +567,8 @@ export function createAppServer({
       }
     } catch {
       ws.close(4004, 'Session unavailable');
+    } finally {
+      ws.resume();
     }
   });
 

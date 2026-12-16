@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(format_session_meta(&managed_exited, zh), "z-tasks · 已結束 (130)");
         let tip_en = format_session_tooltip(&managed_exited, en);
         assert!(tip_en.contains("[1] [中斷] Failed build"));
-        assert!(tip_en.contains("z-tasks controlled"));
+        assert!(tip_en.contains(en.managed_session));
         assert!(tip_en.contains("Interrupted (中斷)"));
         assert!(tip_en.contains("Exited (130)"));
 

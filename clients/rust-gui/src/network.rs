@@ -30,6 +30,7 @@ pub enum BackendEvent {
     SessionRemoved(String),
     AuthRequired,
     Toast(String),
+    TermInputError(String),
     TermExit {
         session_id: String,
         exit_code: Option<i32>,
@@ -525,6 +526,7 @@ impl BackendClient {
                             .conns
                             .lock()
                             .get(&sid)
+                            .filter(|c| c.conn_id == conn_id)
                             .and_then(|c| c.last_sent_size);
                         if let Some((cols, rows)) = initial_size {
                             if let Ok(json) = serde_json::to_string(&TermClientMsg::Resize { cols, rows }) {
@@ -569,6 +571,11 @@ impl BackendClient {
                                             serde_json::to_string(&TermClientMsg::Input { data })
                                         }
                                         OutboundMsg::Resize(cols, rows) => {
+                                            if !client.conns.lock().get(&sid).is_some_and(|c| {
+                                                c.conn_id == conn_id && c.last_sent_size == Some((cols, rows))
+                                            }) {
+                                                continue;
+                                            }
                                             serde_json::to_string(&TermClientMsg::Resize { cols, rows })
                                         }
                                     };
@@ -592,13 +599,7 @@ impl BackendClient {
                                                 Message::Text(text) => {
                                                     if let Ok(msg) = serde_json::from_str::<TermServerMsg>(&text) {
                                                         match msg {
-                                                            TermServerMsg::Init { ref session, .. } => {
-                                                                if session.managed {
-                                                                    engine.resize(session.cols, session.rows);
-                                                                }
-                                                                engine.apply_server_msg(&msg);
-                                                            }
-                                                            TermServerMsg::Output { .. } => {
+                                                            TermServerMsg::Init { .. } | TermServerMsg::Output { .. } => {
                                                                 engine.apply_server_msg(&msg);
                                                             }
                                                             TermServerMsg::Exit { exit_code, auto_closed } => {
@@ -609,13 +610,13 @@ impl BackendClient {
                                                                 });
                                                             }
                                                             TermServerMsg::Meta { session } => {
-                                                                if session.managed {
-                                                                    engine.resize(session.cols, session.rows);
-                                                                }
                                                                 client.emit(BackendEvent::TermMeta {
                                                                     session_id: sid.clone(),
                                                                     session,
                                                                 });
+                                                            }
+                                                            TermServerMsg::InputError { message } => {
+                                                                client.emit(BackendEvent::TermInputError(message));
                                                             }
                                                             TermServerMsg::Pong => {}
                                                         }
@@ -635,6 +636,10 @@ impl BackendClient {
                                                 Message::Pong(_) => {}
                                                 Message::Close(frame) => {
                                                     let code = frame.map(|f| u16::from(f.code)).unwrap_or(1006);
+                                                    if code == 1013 {
+                                                        // Drop input queued for a connection that rejected a write.
+                                                        while out_rx.try_recv().is_ok() {}
+                                                    }
                                                     if code == 4004 || code == 1000 {
                                                         break 'outer;
                                                     }
@@ -690,6 +695,13 @@ impl BackendClient {
         }
     }
 
+    // Background reconnects must not reclaim the PTY from another viewer.
+    pub fn clear_resize_target(&self, session_id: &str) {
+        if let Some(conn) = self.conns.lock().get_mut(session_id) {
+            conn.last_sent_size = None;
+        }
+    }
+
     pub fn send_resize(&self, session_id: &str, cols: u16, rows: u16) {
         if let Some(conn) = self.conns.lock().get_mut(session_id) {
             if conn.last_sent_size == Some((cols, rows)) {
@@ -710,5 +722,40 @@ impl BackendClient {
                 let _ = tx.send(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn switching_back_resends_an_unchanged_viewport_once() {
+        let (events, _) = mpsc::unbounded_channel();
+        let client = BackendClient::new(
+            tokio::runtime::Handle::current(),
+            String::new(),
+            String::new(),
+            events,
+            Arc::new(|| {}),
+        );
+        let (out_tx, mut rx) = mpsc::unbounded_channel();
+        client.conns.lock().insert(
+            "managed".into(),
+            TermConn {
+                conn_id: 1,
+                out_tx,
+                shutdown_tx: None,
+                last_sent_size: Some((153, 50)),
+            },
+        );
+        client.send_resize("managed", 153, 50);
+        assert!(rx.try_recv().is_err());
+        client.clear_resize_target("managed");
+        assert_eq!(client.conns.lock()["managed"].last_sent_size, None);
+        client.send_resize("managed", 153, 50);
+        client.send_resize("managed", 153, 50);
+        assert!(matches!(rx.try_recv(), Ok(OutboundMsg::Resize(153, 50))));
+        assert!(rx.try_recv().is_err());
     }
 }

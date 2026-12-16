@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
@@ -8,6 +9,8 @@ import { getDefaultSocketPath } from '../daemon.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DAEMON_ENTRY = path.join(__dirname, '..', 'daemon.js');
+const MAX_MANAGED_INPUT_BYTES = 1024 * 1024;
+const MAX_PENDING_MANAGED_WRITES = 128;
 
 /**
  * Client bridge between the z-term HTTP/WS server and the persistent z-termd Unix socket daemon.
@@ -22,6 +25,7 @@ export class DaemonClient extends EventEmitter {
     this.socket = null;
     this.nextRpcId = 1;
     this.pending = new Map();
+    this.pendingManagedWrites = 0;
     this.sessionsCache = new Map();
     this.clientsBySession = new Map();
     this.connectPromise = null;
@@ -117,11 +121,12 @@ export class DaemonClient extends EventEmitter {
           if (this.socket === sock) {
             this.socket = null;
           }
-          for (const [, pending] of this.pending) {
+          for (const [id, pending] of this.pending) {
+            if (pending.socket !== sock) continue;
+            this.pending.delete(id);
             clearTimeout(pending.timer);
             pending.reject(new Error('Daemon socket closed'));
           }
-          this.pending.clear();
         });
 
         sock.on('error', () => {
@@ -220,6 +225,10 @@ export class DaemonClient extends EventEmitter {
     if (!this.socket || this.socket.destroyed || !this.socket.writable) {
       await this.ensureConnected();
     }
+    const socket = this.socket;
+    if (!socket || socket.destroyed || !socket.writable) {
+      throw new Error('Daemon is disconnected');
+    }
     const id = this.nextRpcId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -227,8 +236,8 @@ export class DaemonClient extends EventEmitter {
         reject(new Error(`Daemon RPC timeout: ${payload.op}`));
       }, timeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer, onResponse });
-      this.socket.write(`${JSON.stringify({ id, ...payload })}\n`);
+      this.pending.set(id, { socket, resolve, reject, timer, onResponse });
+      socket.write(`${JSON.stringify({ id, ...payload })}\n`);
     });
   }
 
@@ -289,8 +298,29 @@ export class DaemonClient extends EventEmitter {
     return this._sendFireAndForget({ op: 'write', sessionId: id, data });
   }
 
+  writeManagedSession(id, data) {
+    if (Buffer.byteLength(data) > MAX_MANAGED_INPUT_BYTES) {
+      throw new Error('Input exceeds the 1 MiB limit');
+    }
+    const socket = this.socket;
+    if (!socket || socket.destroyed || !socket.writable) {
+      throw new Error('Daemon is disconnected');
+    }
+    if (socket.writableLength >= MAX_MANAGED_INPUT_BYTES
+        || this.pendingManagedWrites >= MAX_PENDING_MANAGED_WRITES) {
+      throw new Error('Daemon input is backed up');
+    }
+
+    // request() writes synchronously on this socket. Keep WS input and resize
+    // in arrival order even while several writes await acknowledgment.
+    this.pendingManagedWrites++;
+    return this.request({ op: 'managed.write', sessionId: id, data, requestId: randomUUID() })
+      .finally(() => { this.pendingManagedWrites--; });
+  }
+
   resizeSession(id, cols, rows) {
-    return this._sendFireAndForget({ op: 'resize', sessionId: id, cols, rows });
+    const op = this.sessionsCache.get(id)?.managed ? 'managed.resize' : 'resize';
+    return this._sendFireAndForget({ op, sessionId: id, cols, rows });
   }
 
   async attachClient(id, ws, opts) {
