@@ -6,6 +6,7 @@ A Termux-inspired terminal manager backed by real interactive PTY sessions (`nod
 
 - **Web-Native PTY Persistence (`z-termd`)**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, and interactive shells. New sessions run directly in the standalone `z-termd` PTY daemon (`~/.local/state/z-term/daemon.sock`) with a scrollback ring capped at 524,288 UTF-16 code units (`seq` / `scrollbackStartSeq` delta replay), keeping `xterm.js` in its native `normal` buffer for smooth touch inertia scrolling and left-drag mouse selection even across `z-term` server restarts (existing legacy `zterm-*` `tmux` sessions are still discovered; opt into `z-termd` disablement with `ZTERM_DAEMON=0` or legacy `tmux` creation with `ZTERM_TMUX=1`).
 - **Native Rust Desktop Client (`z-term-gui`)**: Zero-overhead GPU-rendered terminal (`eframe` + `alacritty_terminal`) for Ubuntu/Linux Wayland & X11 desktops connecting to local or remote `z-term` servers with full WebUI feature parity, native Wayland/X11 clipboard image & file upload, OSC 52 clipboard sync, and CJK + IME preedit alignment.
+- **z-tasks MCP**: Create and operate managed PTY sessions over local stdio while watching them in either z-term client.
 - **Termux Left Navigation Drawer**: Slide-out drawer (or swipe from left edge on touch devices) to view, switch, rename, close, or spawn new `Session` and `Failsafe` (`/bin/sh`) terminals.
 - **Termux Extra Keys Bar**: Iconic 2-row virtual key bar (`ESC`, `/`, `-`, `HOME`, `↑`, `END`, `PGUP`, `TAB`, `CTRL`, `ALT`, `←`, `↓`, `→`, `PGDN`) with sticky single-tap (`armed`) and double-tap / long-press (`locked`) `CTRL` and `ALT` modifiers, plus `Coding / Vim` and `Compact` layouts.
 - **Themes & Customization**: Termux Default (OLED black), Dracula, Tokyo Night, Gruvbox Dark, Nord, and Solarized Dark, plus font size, font family, cursor style/blink, visual bell, and Pure Termux Mode (hides the top bar).
@@ -15,6 +16,27 @@ A Termux-inspired terminal manager backed by real interactive PTY sessions (`nod
 The browser keeps up to 20,000 scrollback lines per terminal (5,000 on coarse-pointer touch devices). On initial open or when history has wrapped, `z-termd` sends a compact rendered screen snapshot (`@xterm/headless` + `@xterm/addon-serialize`) instead of replaying hundreds of KB of redundant TUI redraws; short reconnects still use `seq`-based delta replay. Large replays are parsed in chunks and batch scrollbar updates so xterm can yield to input and rendering, resizing waits for the viewport to settle before reflowing history, and scrolling with text selected does not rebuild the clipboard text until copy is requested.
 
 ## Quick Start
+
+### Connect a z-tasks MCP Client
+
+Start z-term with its native daemon enabled. Configure the MCP client on that host to launch `z-term mcp` with no additional arguments. Use the installed executable's absolute path if the client has a limited PATH. For a source checkout, run `npm ci`, start z-term with `npm start`, and use `node /path/to/z-term/src/mcp.js` as the MCP command. Use the same `ZTERM_DAEMON_SOCK` for both processes when overriding the default.
+
+After upgrading an existing installation, an already-running daemon may still be the previous version. Finish or save its active work before running `z-term restart --all` to load the new daemon. The MCP server reports an error if it connects to an older daemon.
+
+| Tool | Behavior |
+| --- | --- |
+| `create_session` | Takes an absolute `cwd` and a unique `requestId`. Optionally takes `name`, `taskId`, `cols`, `rows`, and an executable `command` with `args`. With no command it opens the default interactive shell. Returns a stable session ID for the lifetime of the daemon session. |
+| `list_sessions` | Lists managed sessions, including exited processes still available for inspection. |
+| `list_review_decisions` | Lists saved human decisions, optionally filtered by `sessionId` or `taskId`. Use the decision `id` to reconcile repeated reads idempotently. Each record includes `result`, `decidedAt`, session and task identity, and optional `feedback`. |
+| `read_session` | Pass `sessionId` for recent rendered text or add `since` for raw ANSI output. Continue incremental reads with `nextSeq`, and check `hasMore` and `gap`. Start with `since: 0` to read from the beginning of available history. |
+| `send_input` | Takes `sessionId`, `requestId`, raw `text`, and optional `submit: true` to append Enter. Acknowledges writing to the PTY. Use a new request ID for each intentional write. |
+| `rename_session`, `resize_session`, `restart_session`, `close_session` | Control the managed session. Closing removes it and its terminal output from the daemon. |
+
+The web UI and native GUI show managed sessions as read-only. Sessions created in either GUI are personal and accessible for control only through the ordinary z-term interface. The MCP server connects through a Unix socket restricted to the daemon's Unix account; give the MCP configuration to a client you trust to run commands as that account.
+
+A managed title beginning with `[待複核]` opens a review strip in either GUI. Accept or request changes, with optional feedback. Each session records one decision, and both GUIs update immediately. Review records are kept in the `<daemon socket path>.reviews` directory. The stdio MCP tool reads them after the session closes or either server restarts, and while the daemon is offline.
+
+Retry a session creation with the original options and request ID while the session exists. For an ambiguous input result, reuse the same request ID and input. The daemon remembers the latest 256 accepted input IDs per managed session. Session and request state survive MCP and web server reconnects for as long as the daemon keeps the session. A daemon restart ends its PTYs and clears that state.
 
 ### One-Line Install (Linux)
 

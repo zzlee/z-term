@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import WebSocket from 'ws';
 import { startDaemon } from '../daemon.js';
 import { createAppServer } from '../server.js';
@@ -64,12 +67,13 @@ function collectOutputUntil(ws, matchText, timeoutMs = 5000) {
   });
 }
 
-async function startServerWithDaemon(socketPath) {
+async function startServerWithDaemon(socketPath, token) {
   const ctx = createAppServer({
     daemon: true,
     daemonSocket: socketPath,
     autoSpawnDaemon: false,
     tmux: false,
+    token,
   });
   await new Promise((resolve) => ctx.server.listen(0, '127.0.0.1', resolve));
   const { port } = ctx.server.address();
@@ -79,6 +83,261 @@ async function startServerWithDaemon(socketPath) {
     wsBaseUrl: `ws://127.0.0.1:${port}`,
   };
 }
+
+async function connectMcp(tmpDir, socketPath) {
+  const appDir = fileURLToPath(new URL('..', import.meta.url));
+  const client = new Client({ name: 'z-tasks-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: path.join(appDir, 'bin', 'z-term'),
+    args: ['mcp'],
+    env: {
+      ...process.env,
+      ZTERM_HOME: tmpDir,
+      ZTERM_APP_DIR: appDir,
+      ZTERM_NODE_BIN: process.execPath,
+      ZTERM_DAEMON_SOCK: socketPath,
+    },
+  }));
+  return client;
+}
+
+test('MCP sessions are visible in the GUI and controlled only through MCP', { timeout: 15000 }, async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-mcp-test-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  const srv = await startServerWithDaemon(socketPath);
+  const connect = () => connectMcp(tmpDir, socketPath);
+  let mcp;
+  let ws;
+  let personalWs;
+  const tool = (name, args = {}) => mcp.callTool({ name, arguments: args });
+  const call = async (name, args) => {
+    const result = await tool(name, args);
+    assert.equal(Boolean(result.isError), false, JSON.stringify(result.content));
+    return result.structuredContent;
+  };
+  const rest = (suffix = '', method = 'GET', body) => fetch(`${srv.baseUrl}/api/sessions${suffix}`, {
+    method,
+    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  try {
+    assert.equal(statSync(socketPath).mode & 0o777, 0o600);
+    mcp = await connect();
+    const { session: personal } = await (await rest('', 'POST', { name: 'Personal', failsafe: true, managed: true })).json();
+    assert.equal(personal.managed, false);
+    assert.equal((await call('list_sessions')).sessions.length, 0);
+    assert.equal((await tool('read_session', { sessionId: personal.id })).isError, true);
+    assert.equal((await tool('send_input', { sessionId: personal.id, requestId: 'bad', text: 'exit', submit: true })).isError, true);
+    assert.equal((await tool('close_session', { sessionId: personal.id })).isError, true);
+    personalWs = new WebSocket(`${srv.wsBaseUrl}/ws/term/${personal.id}`);
+    await waitForMessage(personalWs, (msg) => msg.type === 'init');
+    const humanOutput = collectOutputUntil(personalWs, '[personal-output]');
+    personalWs.send(JSON.stringify({ type: 'input', data: "printf '[%s]\n' personal-output\r" }));
+    await humanOutput;
+    assert.equal((await rest(`/${personal.id}`, 'PATCH', { name: 'Manual rename' })).status, 200);
+
+    const options = {
+      requestId: 'create-1',
+      cwd: tmpDir,
+      name: 'Task 1',
+      taskId: 'ZT-1',
+      command: '/bin/sh',
+      args: ['-c', 'stty -echo; printf "agent ready\\n"; while IFS= read -r line; do printf "[%s]\\n" "$line"; done'],
+    };
+    const { session } = await call('create_session', options);
+    assert.equal(session.managed, true);
+    assert.equal(session.taskId, 'ZT-1');
+    assert.equal((await call('create_session', options)).session.id, session.id);
+    assert.equal((await tool('create_session', { ...options, name: 'Different' })).isError, true);
+    assert.equal((await tool('create_session', { ...options, requestId: 'bad-cwd', cwd: path.join(tmpDir, 'missing') })).isError, true);
+    const listed = (await (await rest()).json()).sessions;
+    assert.equal(listed.find((entry) => entry.id === session.id).managed, true);
+    assert.equal((await rest(`/${session.id}`, 'PATCH', { name: 'Forbidden' })).status, 403);
+    assert.equal((await rest(`/${session.id}/restart`, 'POST')).status, 403);
+    assert.equal((await rest(`/${session.id}`, 'DELETE')).status, 403);
+
+    ws = new WebSocket(`${srv.wsBaseUrl}/ws/term/${session.id}`);
+    await collectOutputUntil(ws, 'agent ready');
+    const guiPong = waitForMessage(ws, (msg) => msg.type === 'pong');
+    ws.send(JSON.stringify({ type: 'input', data: 'forbidden-input\r' }));
+    ws.send(JSON.stringify({ type: 'resize', cols: 35, rows: 8 }));
+    ws.send(JSON.stringify({ type: 'ping' }));
+    await guiPong;
+
+    const args = { sessionId: session.id, requestId: 'input-1', text: 'managed-output', submit: true };
+    const output = collectOutputUntil(ws, '[managed-output]');
+    assert.equal((await call('send_input', args)).written, true);
+    await output;
+    await mcp.close();
+    mcp = await connect();
+    assert.equal((await call('send_input', args)).reused, true);
+    assert.equal((await tool('send_input', { ...args, text: 'different' })).isError, true);
+    const rendered = await call('read_session', { sessionId: session.id });
+    assert.equal(rendered.format, 'text');
+    assert.equal(rendered.session.cols, 80);
+    assert.equal(rendered.text.match(/\[managed-output\]/g)?.length, 1);
+    assert.doesNotMatch(rendered.text, /forbidden-input/);
+    const bounded = await call('read_session', { sessionId: session.id, since: 0, maxChars: 8 });
+    assert.equal(bounded.format, 'ansi');
+    assert.equal(bounded.nextSeq, 8);
+    assert.equal(bounded.hasMore, true);
+    assert.equal((await call('read_session', { sessionId: session.id, since: 999999 })).gap, true);
+
+    const rename = waitForMessage(ws, (msg) => msg.type === 'meta' && msg.session.name === 'Renamed');
+    await call('rename_session', { sessionId: session.id, name: 'Renamed' });
+    await rename;
+    const resize = waitForMessage(ws, (msg) => msg.type === 'meta' && msg.session.cols === 100);
+    await call('resize_session', { sessionId: session.id, cols: 100, rows: 30 });
+    await resize;
+    const exit = waitForMessage(ws, (msg) => msg.type === 'exit');
+    await call('send_input', { sessionId: session.id, requestId: 'eof', text: '\x04' });
+    assert.equal((await exit).autoClosed, false);
+    const finished = await call('read_session', { sessionId: session.id });
+    assert.equal(finished.session.exitCode, 0);
+    assert.match(finished.text, /managed-output/);
+    assert.equal((await tool('send_input', { ...args, requestId: 'after-exit' })).isError, true);
+    assert.equal((await call('restart_session', { sessionId: session.id })).session.alive, true);
+    const viewerClosed = new Promise((resolve) => ws.once('close', resolve));
+    await call('close_session', { sessionId: session.id });
+    assert.equal(await viewerClosed, 1000);
+    assert.equal((await call('list_sessions')).sessions.length, 0);
+  } finally {
+    personalWs?.terminate();
+    ws?.terminate();
+    await mcp?.close();
+    await srv.closeAll();
+    await daemon.closeDaemon();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('human review syncs across viewers and survives server, daemon and MCP restarts', { timeout: 20000 }, async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-review-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const token = 'review-test';
+  let daemon;
+  let srv;
+  let mcp;
+  const sockets = [];
+  try {
+    daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+    srv = await startServerWithDaemon(socketPath, token);
+    mcp = await connectMcp(tmpDir, socketPath);
+    const call = async (name, args = {}) => {
+      const res = await mcp.callTool({ name, arguments: args });
+      assert.equal(Boolean(res.isError), false, JSON.stringify(res.content));
+      return res.structuredContent;
+    };
+    const rest = (suffix = '', body, authorized = true) => fetch(`${srv.baseUrl}/api/sessions${suffix}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', ...(authorized && { Authorization: `Bearer ${token}` }) },
+      body: body && JSON.stringify(body),
+    });
+    const watch = (endpoint) => {
+      const ws = new WebSocket(`${srv.wsBaseUrl}${endpoint}?token=${token}`);
+      sockets.push(ws);
+      return ws;
+    };
+    const name = '[待複核] ZT-42 · codex/bill';
+    const personal = (await (await rest('', { name, failsafe: true })).json()).session;
+    const options = {
+      requestId: 'review-42', taskId: 'ZT-42', name: '[進行中] ZT-42 · codex/bill',
+      cwd: tmpDir, command: '/bin/sh',
+      args: ['-c', 'stty -echo; printf "ready\\n"; while IFS= read -r line; do printf "stdin=%s\\n" "$line"; done'],
+    };
+    const { session } = await call('create_session', options);
+    const endpoint = `/${session.id}/review`;
+    const accept = { result: 'accepted' };
+    const changes = { result: 'needs_changes', feedback: '  請補上測試  ' };
+    assert.equal((await rest(endpoint, accept, false)).status, 401);
+    assert.equal((await rest(`/${personal.id}/review`, accept)).status, 403);
+    assert.equal((await rest('/missing/review', accept)).status, 404);
+    assert.equal((await rest(endpoint, accept)).status, 409);
+
+    const left = watch('/ws/events');
+    const right = watch('/ws/events');
+    const terminal = watch(`/ws/term/${session.id}`);
+    await Promise.all([
+      waitForMessage(left, (msg) => msg.type === 'sessions'),
+      waitForMessage(right, (msg) => msg.type === 'sessions'),
+      collectOutputUntil(terminal, 'ready'),
+    ]);
+    const sessionIn = (msg) => msg.sessions?.find((entry) => entry.id === session.id);
+    const watches = [left, right].map((ws) => waitForMessage(ws, (msg) => sessionIn(msg)?.reviewPending));
+    await call('rename_session', { sessionId: session.id, name });
+    await Promise.all(watches);
+    for (const bad of [{ result: 'anything' }, { ...accept, feedback: null }, { ...accept, feedback: '字'.repeat(1001) }]) {
+      assert.equal((await rest(endpoint, bad)).status, 400);
+    }
+    assert.deepEqual((await call('list_review_decisions')).decisions, []);
+    const notifications = [
+      ...[left, right].map(async (ws) => sessionIn(await waitForMessage(ws, (msg) => Boolean(sessionIn(msg)?.review)))),
+      waitForMessage(terminal, (msg) => msg.type === 'meta' && Boolean(msg.session.review)).then((msg) => msg.session),
+    ];
+    const intents = [accept, changes];
+    const attempts = await Promise.all(intents.map((body) => rest(endpoint, body)));
+    assert.deepEqual(attempts.map((res) => res.status).sort(), [200, 409]);
+    const won = attempts.findIndex((res) => res.ok);
+    const decision = (await attempts[won].json()).session.review;
+    assert.equal(decision.result, intents[won].result);
+    assert.equal(decision.feedback, intents[won].feedback?.trim() ?? null);
+    assert.equal(decision.sessionId, session.id);
+    assert.equal(decision.taskId, options.taskId);
+    assert.equal(decision.requestId, options.requestId);
+    assert.equal(decision.sessionName, name);
+    assert.ok(Number.isFinite(Date.parse(decision.decidedAt)));
+    for (const updated of await Promise.all(notifications)) {
+      assert.deepEqual(updated.review, decision);
+      assert.equal(updated.reviewPending, false);
+      assert.equal(updated.name, name);
+      assert.equal(updated.pid, session.pid);
+      assert.equal(updated.alive, true);
+    }
+    const replay = await (await rest(endpoint, intents[won])).json();
+    assert.equal(replay.reused, true);
+    assert.deepEqual(replay.session.review, decision);
+    assert.equal((await rest(endpoint, { ...intents[won], feedback: 'different' })).status, 409);
+    const read = await call('read_session', { sessionId: session.id });
+    assert.doesNotMatch(read.text, /stdin=|Session restarted/);
+    assert.equal(read.session.pid, session.pid);
+
+    const retained = waitForMessage(right, (msg) => msg.sessions?.some((s) => s.requestId === 'exited-review' && !s.alive));
+    const { session: exited } = await call('create_session', {
+      ...options, requestId: 'exited-review', name, args: ['-c', 'exit 0'],
+    });
+    await retained;
+    const other = (await (await rest(`/${exited.id}/review`, intents[1 - won])).json()).session;
+    assert.equal(other.alive, false);
+    assert.equal(other.review.result, intents[1 - won].result);
+    assert.equal(other.review.feedback, intents[1 - won].feedback?.trim() ?? null);
+
+    await mcp.close();
+    await srv.closeAll();
+    srv = await startServerWithDaemon(socketPath, token);
+    const reload = (await (await rest()).json()).sessions.find((s) => s.id === session.id);
+    assert.deepEqual(reload.review, decision);
+    assert.equal(reload.pid, session.pid);
+    const newTerminal = watch(`/ws/term/${session.id}`);
+    assert.deepEqual((await waitForMessage(newTerminal, (msg) => msg.type === 'init')).session.review, decision);
+    await srv.closeAll();
+    srv = null;
+    await daemon.closeDaemon();
+    daemon = null;
+    mcp = await connectMcp(tmpDir, socketPath);
+    assert.deepEqual((await call('list_review_decisions', { sessionId: session.id })).decisions, [decision]);
+    assert.equal((await call('list_review_decisions', { taskId: options.taskId })).decisions.length, 2);
+    assert.deepEqual((await call('list_review_decisions', { taskId: 'unrelated' })).decisions, []);
+    daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+    assert.deepEqual((await call('list_sessions')).sessions, []);
+    assert.deepEqual((await call('list_review_decisions', { sessionId: session.id })).decisions, [decision]);
+  } finally {
+    for (const ws of sockets) ws.terminate();
+    await mcp?.close();
+    await srv?.closeAll();
+    await daemon?.closeDaemon();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 
 test('z-termd persists native PTY sessions, scrollback, and env across server restarts', async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-daemon-test-'));

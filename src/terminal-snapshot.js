@@ -36,6 +36,7 @@ export class TerminalSnapshot {
 
     this.pendingChars = 0;
     this.needsRebuild = false;
+    this.replaying = false;
     this.disposed = false;
   }
 
@@ -92,13 +93,45 @@ export class TerminalSnapshot {
       : 500;
     const clampedLines = Math.max(0, Math.min(this.maxScrollback, parsed));
 
+    return this._readAfterWrites(rebuildSource, () => {
+      const serialized = this.serializeAddon.serialize({
+        scrollback: clampedLines,
+        excludeModes: false,
+        excludeAltBuffer: false,
+      });
+      return serialized + this._extraModesSuffix();
+    });
+  }
+
+  readText({ scrollbackLines = 0, rebuildSource } = {}) {
+    return this._readAfterWrites(rebuildSource, () => {
+      const buffer = this.term.buffer.active;
+      const first = Math.max(0, buffer.baseY - scrollbackLines);
+      const lines = [];
+      for (let i = first; i < Math.min(buffer.length, buffer.baseY + this.term.rows); i += 1) {
+        lines.push(buffer.getLine(i)?.translateToString(true) ?? '');
+      }
+      return lines.join('\n').trimEnd();
+    });
+  }
+
+  onInput(handler) {
+    this.term.onData((data) => {
+      if (!this.replaying) handler(data);
+    });
+  }
+
+  _readAfterWrites(rebuildSource, read) {
+    if (this.disposed) return Promise.resolve('');
     if (this.needsRebuild && typeof rebuildSource === 'function') {
       this.needsRebuild = false;
       this.pendingChars = 0;
+      this.replaying = true;
       this.term.reset();
       const rebuilt = rebuildSource();
       if (rebuilt?.prefix) writeInChunks(this.term, rebuilt.prefix);
       if (rebuilt?.data) writeInChunks(this.term, rebuilt.data);
+      this.term.write('', () => { this.replaying = false; });
     }
 
     return new Promise((resolve) => {
@@ -111,12 +144,7 @@ export class TerminalSnapshot {
           resolve('');
           return;
         }
-        const serialized = this.serializeAddon.serialize({
-          scrollback: clampedLines,
-          excludeModes: false,
-          excludeAltBuffer: false,
-        });
-        resolve(serialized + this._extraModesSuffix());
+        resolve(read());
       });
     });
   }

@@ -8,6 +8,12 @@ pub struct SessionInfo {
     pub index: u32,
     pub name: String,
     #[serde(default)]
+    pub managed: bool,
+    #[serde(default)]
+    pub review_pending: bool,
+    #[serde(default)]
+    pub review: Option<ReviewDecision>,
+    #[serde(default)]
     pub shell: String,
     #[serde(default)]
     pub failsafe: bool,
@@ -37,6 +43,35 @@ pub struct SessionInfo {
     pub process_title: String,
     #[serde(default)]
     pub client_count: usize,
+}
+
+impl SessionInfo {
+    pub fn preserve_review(&mut self, previous: &Self) {
+        if previous.review.is_some() {
+            self.review.clone_from(&previous.review);
+            self.review_pending = false;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewResult {
+    Accepted,
+    NeedsChanges,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ReviewDecision {
+    pub id: String,
+    pub result: ReviewResult,
+    pub feedback: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewBody {
+    pub result: ReviewResult,
+    pub feedback: String,
 }
 
 fn default_cols() -> u16 {

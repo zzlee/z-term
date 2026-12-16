@@ -13,10 +13,11 @@ const DAEMON_ENTRY = path.join(__dirname, '..', 'daemon.js');
  * Client bridge between the z-term HTTP/WS server and the persistent z-termd Unix socket daemon.
  */
 export class DaemonClient extends EventEmitter {
-  constructor({ socketPath = getDefaultSocketPath(), autoSpawn = true, defaultCwd } = {}) {
+  constructor({ socketPath = getDefaultSocketPath(), autoSpawn = true, subscribe = true, defaultCwd } = {}) {
     super();
     this.socketPath = socketPath;
     this.autoSpawn = autoSpawn;
+    this.subscribe = subscribe;
     this.defaultCwd = defaultCwd;
     this.socket = null;
     this.nextRpcId = 1;
@@ -128,9 +129,12 @@ export class DaemonClient extends EventEmitter {
         });
 
         try {
-          const res = await this.request({ op: 'subscribe' });
-          if (Array.isArray(res.sessions)) {
-            this._replaceSessionsCache(res.sessions);
+          if (this.subscribe) {
+            await this.request({ op: 'subscribe' }, {
+              onResponse: (res) => {
+                if (Array.isArray(res.sessions)) this._replaceSessionsCache(res.sessions);
+              },
+            });
           }
           settled = true;
           resolve();
@@ -150,7 +154,7 @@ export class DaemonClient extends EventEmitter {
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
       if (msg.ok === false) {
-        entry.reject(new Error(msg.error || 'Daemon RPC failed'));
+        entry.reject(Object.assign(new Error(msg.error || 'Daemon RPC failed'), { code: msg.code }));
       } else {
         try {
           entry.resolve(entry.onResponse ? entry.onResponse(msg) : msg);
@@ -196,6 +200,13 @@ export class DaemonClient extends EventEmitter {
   }
 
   _replaceSessionsCache(sessions) {
+    const remaining = new Set(sessions.map((session) => session.id));
+    for (const previous of this.sessionsCache.values()) {
+      if (!previous.managed || remaining.has(previous.id)) continue;
+      const viewers = this.clientsBySession.get(previous.id);
+      this.clientsBySession.delete(previous.id);
+      for (const ws of viewers ?? []) ws.close(1000, 'Session closed');
+    }
     this.sessionsCache.clear();
     for (const s of sessions) {
       this.sessionsCache.set(s.id, {
@@ -236,8 +247,9 @@ export class DaemonClient extends EventEmitter {
 
   async syncSessions() {
     await this.ensureConnected();
-    const res = await this.request({ op: 'list' });
-    this._replaceSessionsCache(res.sessions || []);
+    await this.request({ op: 'list' }, {
+      onResponse: (res) => this._replaceSessionsCache(res.sessions || []),
+    });
     return this.listSessions();
   }
 

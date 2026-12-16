@@ -8,9 +8,141 @@ import { THEMES } from './themes.js';
 import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
 import { applyTerminalOutput, shouldSuppressTerminalInput } from './terminal-output.js';
+import { describeSessionIndicators, displaySessionName } from './session-indicators.js';
 import {
   DEFAULT_SHORTCUTS, MODIFIER_COMBINATIONS, findShortcut, formatShortcut, shortcutFromEvent,
 } from './shortcuts.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createSvgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function createOwnerIconSvg(owner) {
+  const svg = createSvgEl('svg', {
+    width: 13,
+    height: 13,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  if (owner === 'managed') {
+    svg.appendChild(createSvgEl('path', {
+      d: 'M8 1.8v2.2',
+      stroke: 'currentColor',
+      'stroke-width': 1.4,
+      'stroke-linecap': 'round',
+    }));
+    svg.appendChild(createSvgEl('circle', {
+      cx: 8,
+      cy: 1.6,
+      r: 0.9,
+      fill: 'currentColor',
+    }));
+    svg.appendChild(createSvgEl('rect', {
+      x: 2.6,
+      y: 4.2,
+      width: 10.8,
+      height: 8.6,
+      rx: 2.4,
+      stroke: 'currentColor',
+      'stroke-width': 1.4,
+    }));
+    svg.appendChild(createSvgEl('circle', { cx: 6, cy: 8.4, r: 1.05, fill: 'currentColor' }));
+    svg.appendChild(createSvgEl('circle', { cx: 10, cy: 8.4, r: 1.05, fill: 'currentColor' }));
+    svg.appendChild(createSvgEl('path', {
+      d: 'M6.2 10.9h3.6',
+      stroke: 'currentColor',
+      'stroke-width': 1.3,
+      'stroke-linecap': 'round',
+    }));
+  } else {
+    svg.appendChild(createSvgEl('circle', {
+      cx: 8,
+      cy: 5.2,
+      r: 2.7,
+      stroke: 'currentColor',
+      'stroke-width': 1.5,
+    }));
+    svg.appendChild(createSvgEl('path', {
+      d: 'M3.2 13.4c.5-2.5 2.3-3.9 4.8-3.9s4.3 1.4 4.8 3.9',
+      stroke: 'currentColor',
+      'stroke-width': 1.5,
+      'stroke-linecap': 'round',
+    }));
+  }
+  return svg;
+}
+
+function createTaskStateGlyphSvg(stateKey) {
+  const svg = createSvgEl('svg', {
+    width: 11,
+    height: 11,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+  });
+  switch (stateKey) {
+    case 'starting':
+      svg.appendChild(createSvgEl('path', {
+        d: 'M8 2.5a5.5 5.5 0 1 1-4.76 2.75',
+        stroke: 'currentColor',
+        'stroke-width': 1.9,
+        'stroke-linecap': 'round',
+      }));
+      svg.appendChild(createSvgEl('circle', { cx: 8, cy: 2.5, r: 1.1, fill: 'currentColor' }));
+      break;
+    case 'running':
+      svg.appendChild(createSvgEl('polygon', {
+        points: '4.5,2.8 13,8 4.5,13.2',
+        fill: 'currentColor',
+      }));
+      break;
+    case 'waiting':
+      svg.appendChild(createSvgEl('path', {
+        d: 'M8 2.6v6.4',
+        stroke: 'currentColor',
+        'stroke-width': 2.2,
+        'stroke-linecap': 'round',
+      }));
+      svg.appendChild(createSvgEl('circle', { cx: 8, cy: 12.6, r: 1.35, fill: 'currentColor' }));
+      break;
+    case 'review':
+      svg.appendChild(createSvgEl('polygon', {
+        points: '8,2.2 13.8,8 8,13.8 2.2,8',
+        stroke: 'currentColor',
+        'stroke-width': 1.7,
+        'stroke-linejoin': 'round',
+      }));
+      svg.appendChild(createSvgEl('circle', { cx: 8, cy: 8, r: 1.5, fill: 'currentColor' }));
+      break;
+    case 'accepted':
+      svg.appendChild(createSvgEl('path', {
+        d: 'M3 8.4l3.3 3.4L13 4.6',
+        stroke: 'currentColor',
+        'stroke-width': 2.1,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }));
+      break;
+    case 'interrupted':
+      svg.appendChild(createSvgEl('path', {
+        d: 'M4 4l8 8M12 4l-8 8',
+        stroke: 'currentColor',
+        'stroke-width': 2.1,
+        'stroke-linecap': 'round',
+      }));
+      break;
+    default:
+      break;
+  }
+  return svg;
+}
 
 const SETTINGS_STORAGE_KEY = 'zterm:settings';
 const TOKEN_STORAGE_KEY = 'zterm:token';
@@ -24,6 +156,8 @@ const DESKTOP_SNAPSHOT_SCROLLBACK_LINES = 1000;
 const BACKGROUND_WS_IDLE_MS = 10_000;
 const MAX_BACKGROUND_PENDING_CHARS = 128 * 1024;
 const MAX_WEBGL_CONTEXTS = 4;
+const DESKTOP_PIN_MIN_WIDTH = 768;
+const DESKTOP_PIN_MEDIA = '(min-width: 768px)';
 
 const DEFAULT_SETTINGS = {
   language: 'zh-TW',
@@ -37,6 +171,7 @@ const DEFAULT_SETTINGS = {
   copyOnSelect: true,
   mouseMode: false,
   minimalBar: false,
+  sidebarPinned: false,
   shortcuts: DEFAULT_BINDINGS,
 };
 
@@ -84,6 +219,8 @@ class ZTermApp {
     this.token = getInitialToken();
     this.sessions = [];
     this.activeSessionId = null;
+    this.reviewDraftSessionId = null;
+    this.reviewRequests = new Set();
     this.runtimes = new Map();
     this.webglLru = [];
     // Prefer xterm's DOM renderer on touch-first devices: WebGL can drop
@@ -99,6 +236,8 @@ class ZTermApp {
     this.toastTimer = null;
     this.renameTargetId = null;
     this.deferredInstallPrompt = null;
+    this.desktopPinMedia = window.matchMedia?.(DESKTOP_PIN_MEDIA) || null;
+    this.drawerOpen = false;
 
     // Selection & modifier states: 'off' | 'armed' | 'locked'
     this.selectionMode = false;
@@ -112,6 +251,8 @@ class ZTermApp {
       drawer: document.getElementById('drawer'),
       drawerBackdrop: document.getElementById('drawer-backdrop'),
       drawerToggleBtn: document.getElementById('drawer-toggle-btn'),
+      drawerPinBtn: document.getElementById('drawer-pin-btn'),
+      drawerPinLabel: document.getElementById('drawer-pin-label'),
       drawerCloseBtn: document.getElementById('drawer-close-btn'),
       floatingDrawerBtn: document.getElementById('floating-drawer-btn'),
       topbar: document.getElementById('topbar'),
@@ -128,6 +269,14 @@ class ZTermApp {
       drawerSettingsBtn: document.getElementById('drawer-settings-btn'),
       extraKeys: document.getElementById('extra-keys'),
       terminalContainer: document.getElementById('terminal-container'),
+      reviewStrip: document.getElementById('review-strip'),
+      reviewControls: document.getElementById('review-controls'),
+      reviewFeedback: document.getElementById('review-feedback'),
+      reviewAccept: document.getElementById('review-accept'),
+      reviewNeedsChanges: document.getElementById('review-needs-changes'),
+      reviewResult: document.getElementById('review-result'),
+      reviewResultLabel: document.getElementById('review-result-label'),
+      reviewResultFeedback: document.getElementById('review-result-feedback'),
       bellFlash: document.getElementById('bell-flash'),
       dropOverlay: document.getElementById('drop-overlay'),
       scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
@@ -225,8 +374,12 @@ class ZTermApp {
     const tr = this.t();
     document.documentElement.lang = this.settings.language === 'en' ? 'en' : 'zh-Hant';
     this.el.drawerCloseBtn.title = tr.drawerCloseTitle;
+    this.el.drawerCloseBtn.setAttribute('aria-label', tr.drawerCloseTitle);
     this.el.drawerToggleBtn.title = tr.drawerOpenTitle;
+    this.el.drawerToggleBtn.setAttribute('aria-label', tr.drawerOpenTitle);
     this.el.floatingDrawerBtn.title = tr.drawerOpenTitle;
+    this.el.floatingDrawerBtn.setAttribute('aria-label', tr.drawerOpenTitle);
+    this.updateDrawerPinUI();
     this.el.activeSessionPill.title = tr.sessionPillTitle;
     this.el.drawerSectionLabel.textContent = tr.sessionsSection;
     this.el.drawerKeyboardBtn.textContent = tr.keyboardBtn;
@@ -250,6 +403,11 @@ class ZTermApp {
     this.el.searchCaseBtn.title = tr.searchCaseTitle;
     this.el.searchRegexBtn.title = tr.searchRegexTitle;
     this.el.searchCloseBtn.title = tr.closeTitle;
+    this.el.reviewFeedback.placeholder = tr.reviewFeedback;
+    this.el.reviewFeedback.setAttribute('aria-label', tr.reviewFeedback);
+    this.el.reviewAccept.textContent = tr.reviewAccept;
+    this.el.reviewNeedsChanges.textContent = tr.taskStates.needsChanges;
+    this.updateActiveHeader();
 
     this.el.scrollBottomBtn.textContent = tr.scrollBottom;
     this.el.textSelectBtn.title = tr.textSelectTitle;
@@ -378,12 +536,12 @@ class ZTermApp {
   applyLayoutSettings() {
     const minimal = Boolean(this.settings.minimalBar);
     this.el.topbar.classList.toggle('hidden', minimal);
-    this.el.floatingDrawerBtn.classList.toggle('hidden', !minimal);
     const mouseMode = Boolean(this.settings.mouseMode);
     this.el.terminalContainer.classList.toggle('select-mode', !mouseMode);
     const hideExtra = this.settings.extraKeysLayout === 'hidden';
     this.el.extraKeys.classList.toggle('hidden', hideExtra);
     this.el.extraKeysToggleBtn.classList.toggle('active', !hideExtra);
+    this.syncDrawerState();
     this.fitActiveTerminal();
   }
 
@@ -469,6 +627,13 @@ class ZTermApp {
   }
 
   handleSessionsSync(nextSessions) {
+    const reviews = new Map(this.sessions.filter((s) => s.review).map((s) => [s.id, s.review]));
+    for (const session of nextSessions) {
+      if (reviews.has(session.id)) {
+        session.review = reviews.get(session.id);
+        session.reviewPending = false;
+      }
+    }
     this.sessions = nextSessions;
     const activeStillExists = nextSessions.some((s) => s.id === this.activeSessionId);
 
@@ -529,7 +694,7 @@ class ZTermApp {
   }
 
   async restartSession(id) {
-    if (!id) return;
+    if (!id || this.sessions.some((session) => session.id === id && session.managed)) return;
     try {
       const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(id)}/restart`, {
         method: 'POST',
@@ -553,10 +718,12 @@ class ZTermApp {
   }
 
   async killSession(id) {
+    if (this.sessions.some((session) => session.id === id && session.managed)) return;
     try {
-      await this.apiFetch(`/api/sessions/${encodeURIComponent(id)}`, {
+      const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
+      if (!res.ok) throw new Error('Close failed');
       this.sessions = this.sessions.filter((s) => s.id !== id);
       const rt = this.runtimes.get(id);
       if (rt) {
@@ -575,6 +742,7 @@ class ZTermApp {
   }
 
   async renameSession(id, name) {
+    if (this.sessions.some((session) => session.id === id && session.managed)) return;
     try {
       const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(id)}`, {
         method: 'PATCH',
@@ -615,6 +783,7 @@ class ZTermApp {
     }
 
     const theme = THEMES[this.settings.theme] || THEMES.termux;
+    const session = this.sessions.find((entry) => entry.id === sessionId);
     const isActive = sessionId === this.activeSessionId;
     const paneEl = document.createElement('div');
     paneEl.className = isActive ? 'terminal-pane' : 'terminal-pane inactive';
@@ -625,6 +794,7 @@ class ZTermApp {
 
     const term = new Terminal({
       theme: theme.xterm,
+      disableStdin: Boolean(session?.managed),
       fontSize: this.settings.fontSize,
       fontFamily: this.settings.fontFamily,
       cursorStyle: this.settings.cursorStyle,
@@ -653,7 +823,8 @@ class ZTermApp {
     term.unicode.activeVersion = '11';
 
     term.open(paneEl);
-    fitAddon.fit();
+    if (session?.managed) term.resize(session.cols, session.rows);
+    else fitAddon.fit();
 
     const rt = {
       id: sessionId,
@@ -706,6 +877,7 @@ class ZTermApp {
 
     // OSC 52 clipboard sync (for tmux / neovim / remote tools)
     term.parser.registerOscHandler(52, (data) => {
+      if (term.options.disableStdin) return true;
       const idx = data.indexOf(';');
       if (idx === -1) return false;
       const b64 = data.slice(idx + 1).trim();
@@ -832,7 +1004,7 @@ class ZTermApp {
     ws.addEventListener('open', () => {
       if (!rt.disposed && rt.ws === ws && rt.id === this.activeSessionId) {
         // Fit before initial history is parsed, avoiding a reflow of that history.
-        rt.fitAddon.fit();
+        this.fitTerminalRuntime(rt);
         this.sendTerminalSize(rt);
       }
     });
@@ -844,6 +1016,10 @@ class ZTermApp {
         msg = JSON.parse(ev.data);
       } catch {
         return;
+      }
+      if (msg.type === 'init' && msg.session?.managed) {
+        rt.term.options.disableStdin = true;
+        rt.term.resize(msg.session.cols, msg.session.rows);
       }
       if (msg.type === 'init' || msg.type === 'output') {
         if (rt.id === this.activeSessionId) {
@@ -864,8 +1040,13 @@ class ZTermApp {
           this.showToast(this.t().toastExited(msg.exitCode));
         }
       } else if (msg.type === 'meta' && msg.session) {
+        if (msg.session.managed) rt.term.resize(msg.session.cols, msg.session.rows);
         const idx = this.sessions.findIndex((item) => item.id === rt.id);
         if (idx !== -1) {
+          if (this.sessions[idx].review) {
+            msg.session.review = this.sessions[idx].review;
+            msg.session.reviewPending = false;
+          }
           this.sessions[idx] = msg.session;
         }
         this.renderSessionList();
@@ -1006,20 +1187,88 @@ class ZTermApp {
 
   updateActiveHeader() {
     const active = this.sessions.find((s) => s.id === this.activeSessionId);
+    this.updateReviewStrip(active);
     if (!active) {
       this.updateExitedBanner();
       return;
     }
-    this.el.activeSessionLabel.textContent = `[${active.index}] ${active.name}`;
+    const name = displaySessionName(active, this.t());
+    this.el.activeSessionLabel.textContent = `[${active.index}] ${name}`;
     this.el.activeProcessBadge.textContent = active.alive ? (active.processTitle || this.t().shellFallback) : this.t().exited;
+    if (active.managed) this.el.activeProcessBadge.textContent += ` · ${this.t().managedSession}`;
+    this.el.pasteBtn.disabled = Boolean(active.managed);
+    this.el.uploadBtn.disabled = Boolean(active.managed);
     const rt = this.runtimes.get(active.id);
-    document.title = rt?.title ? `${rt.title} — z-term` : `${active.name} — z-term`;
+    document.title = rt?.title ? `${rt.title} — z-term` : `${name} — z-term`;
     this.updateExitedBanner();
+  }
+
+  updateReviewStrip(session) {
+    const pending = session?.managed && session.reviewPending && !session.review;
+    const review = session?.managed && session.review;
+    const draftId = pending ? session.id : null;
+    if (draftId !== this.reviewDraftSessionId) {
+      this.reviewDraftSessionId = draftId;
+      this.el.reviewFeedback.value = '';
+    }
+    this.el.reviewStrip.classList.toggle('hidden', !pending && !review);
+    this.el.reviewControls.classList.toggle('hidden', !pending);
+    this.el.reviewResult.classList.toggle('hidden', !review);
+    const busy = this.reviewRequests.has(session?.id);
+    this.el.reviewAccept.disabled = busy;
+    this.el.reviewNeedsChanges.disabled = busy;
+    this.el.reviewFeedback.disabled = busy;
+    if (review) {
+      const tr = this.t();
+      this.el.reviewResultLabel.dataset.result = review.result;
+      this.el.reviewResultLabel.textContent = review.result === 'accepted'
+        ? tr.taskStates.accepted : tr.taskStates.needsChanges;
+      this.el.reviewResultFeedback.textContent = review.feedback || '';
+      this.el.reviewResultFeedback.title = review.feedback || '';
+    }
+  }
+
+  async submitReview(result) {
+    const session = this.sessions.find((s) => s.id === this.activeSessionId);
+    if (!session?.managed || !session.reviewPending || session.review || this.reviewRequests.has(session.id)) return;
+    const feedback = this.el.reviewFeedback.value.trim();
+    if ([...feedback].length > 1000) {
+      this.showToast(this.t().reviewFeedbackTooLong);
+      return;
+    }
+    this.reviewRequests.add(session.id);
+    this.updateReviewStrip(session);
+    try {
+      const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(session.id)}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ result, feedback }),
+      });
+      if (res.status === 409) {
+        const latest = await this.apiFetch('/api/sessions');
+        if (latest.ok) this.handleSessionsSync((await latest.json()).sessions);
+        this.showToast(this.t().reviewConflict);
+      } else {
+        if (!res.ok) throw new Error('Review failed');
+        const { session: updated } = await res.json();
+        const current = this.sessions.find((s) => s.id === session.id);
+        if (current) {
+          current.review = updated.review;
+          current.reviewPending = false;
+          this.renderSessionList();
+        }
+      }
+    } catch {
+      this.showToast(this.t().reviewFailed);
+    } finally {
+      this.reviewRequests.delete(session.id);
+      this.updateActiveHeader();
+    }
   }
 
   updateExitedBanner() {
     const active = this.sessions.find((s) => s.id === this.activeSessionId);
-    if (!active || active.alive) {
+    if (!active || active.alive || active.managed) {
       this.el.exitedBanner?.classList.add('hidden');
       return;
     }
@@ -1032,35 +1281,62 @@ class ZTermApp {
 
   renderSessionList() {
     const key = `${this.settings.language}|${this.activeSessionId || ''}|${this.sessions
-      .map((s) => `${s.id}:${s.index}:${s.name}:${s.alive}:${s.tmux}:${s.processTitle}:${s.cols}x${s.rows}:${s.exitCode ?? ''}`)
+      .map((s) => `${s.id}:${s.index}:${s.name}:${s.alive}:${s.tmux}:${s.managed}:${s.processTitle}:${s.cols}x${s.rows}:${s.exitCode ?? ''}:${s.review?.id ?? ''}`)
       .join('\n')}`;
     if (key === this._lastSessionListKey) return;
     this._lastSessionListKey = key;
 
     this.el.sessionList.innerHTML = '';
+    const tr = this.t();
     for (const session of this.sessions) {
+      const indicator = describeSessionIndicators(session, tr);
       const li = document.createElement('li');
-      li.className = `session-item${session.id === this.activeSessionId ? ' active' : ''}`;
+      const taskClass = indicator.taskState ? ` task-state-${indicator.taskState.key}` : '';
+      li.className = `session-item${session.id === this.activeSessionId ? ' active' : ''} is-${indicator.owner}${taskClass}`;
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', String(session.id === this.activeSessionId));
+      li.dataset.owner = indicator.owner;
+      if (indicator.taskState) {
+        li.dataset.taskState = indicator.taskState.key;
+        li.dataset.taskStatus = indicator.taskState.status;
+      }
+      li.title = indicator.rowTooltip;
+
+      const ownerIcon = document.createElement('span');
+      ownerIcon.className = `session-owner-icon is-${indicator.owner}`;
+      ownerIcon.setAttribute('role', 'img');
+      ownerIcon.setAttribute('aria-label', indicator.ownerLabel);
+      ownerIcon.title = indicator.ownerLabel;
+      ownerIcon.appendChild(createOwnerIconSvg(indicator.owner));
 
       const info = document.createElement('div');
       info.className = 'session-item-info';
 
-      const nameEl = document.createElement('div');
+      const titleRow = document.createElement('div');
+      titleRow.className = 'session-item-title-row';
+
+      if (indicator.taskState) {
+        const taskBadge = document.createElement('span');
+        taskBadge.className = `session-task-indicator task-state-${indicator.taskState.key}`;
+        taskBadge.setAttribute('role', 'img');
+        taskBadge.setAttribute('aria-label', indicator.taskTooltip);
+        taskBadge.title = indicator.taskTooltip;
+        taskBadge.dataset.taskState = indicator.taskState.key;
+        taskBadge.dataset.taskStatus = indicator.taskState.status;
+        taskBadge.appendChild(createTaskStateGlyphSvg(indicator.taskState.key));
+        titleRow.appendChild(taskBadge);
+      }
+
+      const nameEl = document.createElement('span');
       nameEl.className = 'session-item-name';
-      nameEl.textContent = `[${session.index}] ${session.name}`;
+      nameEl.textContent = `[${session.index}] ${displaySessionName(session, tr)}`;
+      titleRow.appendChild(nameEl);
 
       const metaEl = document.createElement('div');
       metaEl.className = 'session-item-meta';
-      if (session.alive) {
-        const prefix = session.tmux ? 'tmux · ' : '';
-        metaEl.textContent = `${prefix}${session.processTitle || this.t().shellFallback} · ${session.cols}x${session.rows}`;
-      } else {
-        metaEl.textContent = `${this.t().exited} (${session.exitCode ?? 0})`;
-      }
+      metaEl.textContent = indicator.metaText;
 
-      info.appendChild(nameEl);
+      info.appendChild(titleRow);
       info.appendChild(metaEl);
 
       const actions = document.createElement('div');
@@ -1068,7 +1344,7 @@ class ZTermApp {
 
       const renameBtn = document.createElement('button');
       renameBtn.className = 'session-item-btn';
-      renameBtn.title = this.t().renameActionTitle;
+      renameBtn.title = tr.renameActionTitle;
       renameBtn.textContent = '✎';
       renameBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1077,7 +1353,7 @@ class ZTermApp {
 
       const closeBtn = document.createElement('button');
       closeBtn.className = 'session-item-btn danger';
-      closeBtn.title = this.t().closeActionTitle;
+      closeBtn.title = tr.closeActionTitle;
       closeBtn.textContent = '✕';
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1087,7 +1363,7 @@ class ZTermApp {
       if (!session.alive) {
         const restartBtn = document.createElement('button');
         restartBtn.className = 'session-item-btn';
-        restartBtn.title = this.t().restartActionTitle;
+        restartBtn.title = tr.restartActionTitle;
         restartBtn.textContent = '↻';
         restartBtn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -1098,8 +1374,9 @@ class ZTermApp {
 
       actions.appendChild(renameBtn);
       actions.appendChild(closeBtn);
+      li.appendChild(ownerIcon);
       li.appendChild(info);
-      li.appendChild(actions);
+      if (!session.managed) li.appendChild(actions);
 
       li.addEventListener('click', () => {
         this.switchSession(session.id);
@@ -1269,6 +1546,7 @@ class ZTermApp {
 
   sendInput(rt, data, { fromExtraKeys = false } = {}) {
     const meta = this.sessions.find((s) => s.id === rt.id);
+    if (meta?.managed) return;
     if (meta && !meta.alive) {
       const usesDefault = this.settings.shortcuts.restartSession === DEFAULT_SHORTCUTS.terminal.restartSession;
       if ((fromExtraKeys || usesDefault) && (data === '\r' || data === '\n')) {
@@ -1288,6 +1566,7 @@ class ZTermApp {
 
   sendTerminalSize(rt) {
     if (rt.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.sessions.some((session) => session.id === rt.id && session.managed)) return;
     const { cols, rows } = rt.term;
     if (rt.lastSentSize?.cols === cols && rt.lastSentSize.rows === rows) return;
     rt.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
@@ -1296,6 +1575,12 @@ class ZTermApp {
 
   fitActiveTerminal() {
     this.scheduleTerminalFrame({ fit: true });
+  }
+
+  fitTerminalRuntime(rt) {
+    const session = this.sessions.find((entry) => entry.id === rt.id);
+    if (session?.managed) rt.term.resize(session.cols, session.rows);
+    else rt.fitAddon.fit();
   }
 
   scheduleTerminalFrame({ fit = false, redraw = false, selection = false } = {}) {
@@ -1312,7 +1597,7 @@ class ZTermApp {
       const rt = this.runtimes.get(this.activeSessionId);
       if (!rt) return;
       if (fit) {
-        rt.fitAddon.fit();
+        this.fitTerminalRuntime(rt);
         this.sendTerminalSize(rt);
       }
       if (redraw) rt.term.refresh(0, rt.term.rows - 1);
@@ -1359,7 +1644,8 @@ class ZTermApp {
 
   async uploadAndInsertFiles(files) {
     const rt = this.runtimes.get(this.activeSessionId);
-    if (!rt || !files || files.length === 0) return;
+    if (!rt || !files || files.length === 0
+      || this.sessions.some((session) => session.id === rt.id && session.managed)) return;
     const list = Array.from(files);
     const uploadedPaths = [];
 
@@ -1904,17 +2190,68 @@ class ZTermApp {
     this.applyLayoutSettings();
   }
 
-  openDrawer() {
-    this.el.drawer.classList.add('open');
-    this.el.drawerBackdrop.classList.add('open');
-    this.el.drawer.setAttribute('aria-hidden', 'false');
+  isDesktopPinViewport() {
+    return this.desktopPinMedia ? this.desktopPinMedia.matches : window.innerWidth >= DESKTOP_PIN_MIN_WIDTH;
   }
 
-  closeDrawer() {
-    this.el.drawer.classList.remove('open');
-    this.el.drawerBackdrop.classList.remove('open');
-    this.el.drawer.setAttribute('aria-hidden', 'true');
+  isSidebarPinned() {
+    return Boolean(this.settings.sidebarPinned && this.isDesktopPinViewport());
+  }
+
+  updateDrawerPinUI() {
+    const btn = this.el.drawerPinBtn;
+    if (!btn) return;
+    const tr = this.t();
+    const canPin = this.isDesktopPinViewport();
+    const pinned = this.isSidebarPinned();
+    btn.classList.toggle('hidden', !canPin);
+    btn.classList.toggle('active', pinned);
+    btn.setAttribute('aria-pressed', String(pinned));
+    btn.setAttribute('aria-label', tr.drawerPinLabel);
+    btn.title = pinned ? tr.drawerPinTipUnpin : tr.drawerPinTipPin;
+    if (this.el.drawerPinLabel) {
+      this.el.drawerPinLabel.textContent = pinned ? tr.drawerPinOn : tr.drawerPinOff;
+    }
+  }
+
+  syncDrawerState() {
+    const pinned = this.isSidebarPinned();
+    const overlayOpen = !pinned && this.drawerOpen;
+    const visible = pinned || overlayOpen;
+    const minimal = Boolean(this.settings.minimalBar);
+    this.el.app.classList.toggle('sidebar-pinned', pinned);
+    this.el.drawer.classList.toggle('open', overlayOpen);
+    this.el.drawerBackdrop.classList.toggle('open', overlayOpen);
+    this.el.drawer.setAttribute('aria-hidden', String(!visible));
+    this.el.drawerToggleBtn?.setAttribute('aria-expanded', String(visible));
+    this.el.floatingDrawerBtn?.setAttribute('aria-expanded', String(visible));
+    this.el.floatingDrawerBtn?.classList.toggle('hidden', !minimal || pinned);
+    this.updateDrawerPinUI();
+  }
+
+  toggleSidebarPin() {
+    if (!this.isDesktopPinViewport()) return;
+    this.settings.sidebarPinned = !this.settings.sidebarPinned;
+    saveSettings(this.settings);
+    this.drawerOpen = false;
+    this.applyLayoutSettings();
+    const tr = this.t();
+    this.showToast(this.settings.sidebarPinned ? tr.toastSidebarPinned : tr.toastSidebarUnpinned);
     if (!this.isCoarsePointer()) {
+      this.focusActiveTerminal();
+    }
+  }
+
+  openDrawer() {
+    if (this.isSidebarPinned()) return;
+    this.drawerOpen = true;
+    this.syncDrawerState();
+  }
+
+  closeDrawer({ focus = true } = {}) {
+    this.drawerOpen = false;
+    this.syncDrawerState();
+    if (focus && !this.isCoarsePointer()) {
       this.focusActiveTerminal();
     }
   }
@@ -2109,7 +2446,7 @@ class ZTermApp {
       }
 
       if (mode === null) {
-        if (startX < 28 && Math.abs(dxTotal) > 10 && Math.abs(dxTotal) > Math.abs(dyTotal)) {
+        if (!this.isSidebarPinned() && startX < 28 && Math.abs(dxTotal) > 10 && Math.abs(dxTotal) > Math.abs(dyTotal)) {
           mode = 'drawer';
           return;
         }
@@ -2526,8 +2863,21 @@ class ZTermApp {
     this.el.drawerToggleBtn.addEventListener('click', () => this.openDrawer());
     this.el.floatingDrawerBtn.addEventListener('click', () => this.openDrawer());
     this.el.activeSessionPill.addEventListener('click', () => this.openDrawer());
+    this.el.drawerPinBtn?.addEventListener('click', () => this.toggleSidebarPin());
     this.el.drawerCloseBtn.addEventListener('click', () => this.closeDrawer());
     this.el.drawerBackdrop.addEventListener('click', () => this.closeDrawer());
+
+    const handleDesktopPinMediaChange = () => {
+      if (this.isSidebarPinned()) {
+        this.drawerOpen = false;
+      }
+      this.applyLayoutSettings();
+    };
+    if (this.desktopPinMedia?.addEventListener) {
+      this.desktopPinMedia.addEventListener('change', handleDesktopPinMediaChange);
+    } else if (this.desktopPinMedia?.addListener) {
+      this.desktopPinMedia.addListener(handleDesktopPinMediaChange);
+    }
 
     this.el.newSessionBtn.addEventListener('click', () => this.createSession({ failsafe: false }));
     this.el.newFailsafeBtn.addEventListener('click', () => this.createSession({ failsafe: true }));
@@ -2536,7 +2886,7 @@ class ZTermApp {
       this.closeDrawer();
     });
     this.el.drawerSettingsBtn.addEventListener('click', () => {
-      this.closeDrawer();
+      this.closeDrawer({ focus: false });
       this.openSettings();
     });
 
@@ -2566,6 +2916,8 @@ class ZTermApp {
     });
     this.el.selClearBtn.addEventListener('click', () => this.exitSelectionMode({ clearSelection: true }));
     this.el.exitedRestartBtn.addEventListener('click', () => this.restartSession(this.activeSessionId));
+    this.el.reviewAccept.addEventListener('click', () => this.submitReview('accepted'));
+    this.el.reviewNeedsChanges.addEventListener('click', () => this.submitReview('needs_changes'));
     this.el.exitedCloseBtn.addEventListener('click', () => {
       if (this.activeSessionId) this.killSession(this.activeSessionId);
     });
@@ -2808,7 +3160,7 @@ class ZTermApp {
     let trackingEdgeSwipe = false;
 
     this.el.app.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
+      if (this.isSidebarPinned() || e.touches.length !== 1) return;
       const t = e.touches[0];
       touchStartX = t.clientX;
       touchStartY = t.clientY;
@@ -2816,6 +3168,12 @@ class ZTermApp {
     }, { passive: true });
 
     this.el.app.addEventListener('touchend', (e) => {
+      if (this.isSidebarPinned()) {
+        touchStartX = null;
+        touchStartY = null;
+        trackingEdgeSwipe = false;
+        return;
+      }
       if (!trackingEdgeSwipe || touchStartX === null || e.changedTouches.length !== 1) return;
       const t = e.changedTouches[0];
       const dx = t.clientX - touchStartX;

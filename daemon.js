@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
 import { buildPtyEnv } from './src/pty-env.js';
+import { decideReview, isPendingReview } from './src/reviews.js';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { ScrollbackBuffer } from './src/scrollback.js';
 import { TerminalSnapshot } from './src/terminal-snapshot.js';
@@ -14,6 +16,7 @@ const MAX_SCROLLBACK_CHARS = 512 * 1024;
 const DAEMON_SNAPSHOT_SCROLLBACK = 2000;
 const OUTPUT_COALESCE_MS = 8;
 const OUTPUT_COALESCE_MAX_CHARS = 16 * 1024;
+const MANAGED_INPUT_HISTORY = 256;
 
 export function getDefaultSocketPath() {
   return (
@@ -43,6 +46,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   }
 
   const sessions = new Map();
+  const connections = new Set();
   const subscribers = new Set();
   let nextIndex = 1;
 
@@ -61,6 +65,10 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       id: session.id,
       index: session.index,
       name: session.name,
+      managed: session.managed,
+      taskId: session.taskId,
+      requestId: session.requestId,
+      ...(session.managed && { reviewPending: isPendingReview(session), review: session.review ?? null }),
       shell: session.shell,
       failsafe: session.failsafe,
       tmux: false,
@@ -150,11 +158,11 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   }
 
   function spawnSessionPty(session) {
-    const shellArgs = session.failsafe
+    const shellArgs = session.args ?? (session.failsafe
       ? []
       : session.shell.endsWith('bash') || session.shell.endsWith('zsh')
         ? ['-l']
-        : [];
+        : []);
     const env = buildPtyEnv(session.id);
     const ptyProcess = pty.spawn(session.shell, shellArgs, {
       name: 'xterm-256color',
@@ -183,7 +191,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       const sig = signal ?? null;
 
       // Clean shell exit (exit 0 / Ctrl+D without crash signal): auto-close session cleanly
-      if (code === 0 && !sig) {
+      if (!session.managed && code === 0 && !sig) {
         session.alive = false;
         session.exitCode = 0;
         session.signal = null;
@@ -204,7 +212,8 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       session.alive = false;
       session.exitCode = code;
       session.signal = sig;
-      const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode}) - press Enter or click Restart]\x1b[0m\r\n`;
+      const restartHint = session.managed ? '' : ' - press Enter or click Restart';
+      const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode})${restartHint}]\x1b[0m\r\n`;
       recordOutput(session, exitMsg);
       broadcastEvent({
         event: 'output',
@@ -225,13 +234,16 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     return ptyProcess;
   }
 
-  function createSession({ name, cols = 80, rows = 24, cwd, failsafe = false } = {}) {
+  function createSession({ name, cols = 80, rows = 24, cwd, failsafe = false, command, args, taskId, requestId } = {}, managed = false) {
     const index = nextIndex++;
-    const id = `d${index}-${Math.random().toString(36).slice(2, 7)}`;
-    const shell = failsafe ? resolveFailsafeShell() : resolveDefaultShell();
+    const id = `d${index}-${managed ? randomUUID() : Math.random().toString(36).slice(2, 7)}`;
+    const shell = (managed && command) || (failsafe ? resolveFailsafeShell() : resolveDefaultShell());
     const safeCols = clampDimension(cols, 2, 500, 80);
     const safeRows = clampDimension(rows, 1, 200, 24);
-    const workingDir = cwd && existsSync(cwd) ? cwd : resolvedDefaultCwd;
+    const workingDir = managed ? realpathSync(cwd) : (cwd && existsSync(cwd) ? cwd : resolvedDefaultCwd);
+    if (managed && (!path.isAbsolute(cwd) || !statSync(workingDir).isDirectory())) {
+      throw new Error('cwd must be an absolute path to an existing directory');
+    }
     const trimmedName = typeof name === 'string' ? name.trim().slice(0, 48) : '';
     const displayName = trimmedName || (failsafe ? `Failsafe ${index}` : `Session ${index}`);
 
@@ -239,6 +251,12 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       id,
       index,
       name: displayName,
+      managed,
+      taskId: managed ? taskId : undefined,
+      requestId: managed ? requestId : undefined,
+      args: managed && command ? (args ?? []) : undefined,
+      createParams: managed ? JSON.stringify({ name, cols, rows, cwd, command, args, taskId }) : undefined,
+      inputHistory: managed ? new Map() : undefined,
       shell,
       failsafe: Boolean(failsafe),
       cwd: workingDir,
@@ -263,8 +281,23 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       pty: null,
     };
 
+    try {
+      spawnSessionPty(session);
+    } catch (err) {
+      session.snapshot.dispose();
+      throw err;
+    }
+    if (managed) {
+      session.snapshot.onInput((data) => {
+        // Respond to terminal queries even when nobody has the GUI open.
+        try {
+          session.pty?.write(data);
+        } catch {
+          // The agent may have exited while xterm processed its output.
+        }
+      });
+    }
     sessions.set(id, session);
-    spawnSessionPty(session);
     broadcastSessionsChanged();
     return serializeSession(session);
   }
@@ -282,31 +315,100 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   processPollInterval.unref();
 
   function handleMessage(socket, msg) {
-    if (!msg || typeof msg !== 'object') return;
+    if (!msg || typeof msg.op !== 'string') return;
     const reply = (payload) => {
       if (msg.id !== undefined && !socket.destroyed && socket.writable) {
         socket.write(`${JSON.stringify({ id: msg.id, ...payload })}\n`);
       }
     };
 
-    switch (msg.op) {
+    const managed = msg.op.startsWith('managed.');
+    const op = managed ? msg.op.slice('managed.'.length) : msg.op;
+    const session = sessions.get(msg.sessionId);
+    const mutable = ['rename', 'write', 'resize', 'restart', 'kill'].includes(op);
+    if (session && session.managed !== managed && (mutable || managed)) {
+      return reply({ ok: false, code: 'SESSION_CONTROLLED', error: 'Session belongs to another controller' });
+    }
+
+    switch (op) {
       case 'ping':
-        return reply({ ok: true, pid: process.pid, count: sessions.size });
+        return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1 });
 
       case 'subscribe':
         subscribers.add(socket);
         return reply({ ok: true, sessions: listSessions() });
 
+      case 'review': {
+        if (managed) return reply({ ok: false, error: 'Use the review operation for human decisions' });
+        try {
+          const decision = decideReview(socketPath, session, msg);
+          if (decision.error) return reply({ ok: false, ...decision });
+          if (!session.review) {
+            session.review = decision.review;
+            const updated = serializeSession(session);
+            broadcastEvent({ event: 'meta', sessionId: session.id, session: updated });
+            broadcastSessionsChanged();
+          }
+          if (decision.conflict) {
+            return reply({ ok: false, code: 'REVIEW_CONFLICT', error: 'A different review decision already exists' });
+          }
+          return reply({ ok: true, session: serializeSession(session), reused: decision.reused });
+        } catch (err) {
+          console.error('[review] Failed to persist decision:', err.message);
+          return reply({ ok: false, code: 'REVIEW_STORAGE', error: 'Unable to save review decision' });
+        }
+      }
+
       case 'list':
-        return reply({ ok: true, sessions: listSessions() });
+        return reply({ ok: true, sessions: listSessions().filter((entry) => !managed || entry.managed) });
 
       case 'create': {
         try {
-          const session = createSession(msg.params || {});
+          const params = msg.params || {};
+          if (managed) {
+            if (!params.requestId || !params.cwd) throw new Error('requestId and cwd are required');
+            const existing = Array.from(sessions.values()).find((entry) => entry.requestId === params.requestId);
+            if (existing) {
+              const { name, cols = 80, rows = 24, cwd, command, args, taskId } = params;
+              if (existing.createParams !== JSON.stringify({ name, cols, rows, cwd, command, args, taskId })) {
+                return reply({ ok: false, error: 'requestId was already used with different session options' });
+              }
+              return reply({ ok: true, session: serializeSession(existing), reused: true });
+            }
+          }
+          const session = createSession(params, managed);
           return reply({ ok: true, session });
         } catch (err) {
           return reply({ ok: false, error: err.message || 'Failed to spawn PTY session' });
         }
+      }
+
+      case 'read': {
+        if (!managed || !session) return reply({ ok: false, error: 'Managed session not found' });
+        flushSessionOutput(session);
+        const maxChars = clampDimension(msg.maxChars, 1, 32768, 8192);
+        if (msg.since === undefined) {
+          session.snapshot.readText({
+            scrollbackLines: 100,
+            rebuildSource: () => ({ prefix: session.scrollback.prefix, data: session.scrollback.snapshot() }),
+          }).then((text) => {
+            const trimmed = text.slice(-maxChars).replace(/^[\uDC00-\uDFFF]/, '');
+            return reply({ ok: true, session: serializeSession(session), format: 'text', text: trimmed, truncated: trimmed.length < text.length });
+          }, (err) => reply({ ok: false, error: err.message }));
+          return;
+        }
+        const requested = msg.since;
+        const seq = session.seq;
+        const start = seq - session.scrollback.length;
+        const gap = requested < start || requested > seq;
+        const offset = gap ? start : requested;
+        const { scrollback } = session.scrollback.replaySince(seq, offset);
+        let end = Math.min(scrollback.length, maxChars);
+        if (end < scrollback.length && /[\uDC00-\uDFFF]/.test(scrollback[end])) end += 1;
+        return reply({
+          ok: true, session: serializeSession(session), format: 'ansi',
+          data: scrollback.slice(0, end), gap, nextSeq: offset + end, hasMore: offset + end < seq,
+        });
       }
 
       case 'get': {
@@ -391,27 +493,52 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       }
 
       case 'write': {
-        const session = sessions.get(msg.sessionId);
-        if (session && session.alive && session.pty && typeof msg.data === 'string') {
-          session.lastActivityAt = Date.now();
-          session.pty.write(msg.data);
+        if (!session || typeof msg.data !== 'string' || (managed && !msg.requestId)) {
+          return reply({ ok: false, error: 'Session, input and managed request ID are required' });
         }
-        return reply({ ok: true });
+        const digest = managed ? createHash('sha256').update(msg.data).digest('hex') : undefined;
+        const prior = session.inputHistory?.get(msg.requestId);
+        if (prior) {
+          return prior === digest
+            ? reply({ ok: true, written: true, reused: true })
+            : reply({ ok: false, error: 'requestId was already used with different input' });
+        }
+        if (!session.alive || !session.pty) return reply({ ok: false, error: 'Session has exited' });
+        try {
+          session.pty.write(msg.data);
+        } catch (err) {
+          return reply({ ok: false, error: err.message });
+        }
+        session.lastActivityAt = Date.now();
+        if (session.inputHistory) {
+          session.inputHistory.set(msg.requestId, digest);
+          if (session.inputHistory.size > MANAGED_INPUT_HISTORY) {
+            session.inputHistory.delete(session.inputHistory.keys().next().value);
+          }
+        }
+        return reply({ ok: true, written: true });
       }
 
       case 'resize': {
         const session = sessions.get(msg.sessionId);
+        if (managed && (!session?.alive || !session.pty)) {
+          return reply({ ok: false, error: 'Session is not running' });
+        }
         if (session && session.alive && session.pty) {
           const safeCols = clampDimension(msg.cols, 2, 500, session.cols);
           const safeRows = clampDimension(msg.rows, 1, 200, session.rows);
           if (safeCols !== session.cols || safeRows !== session.rows) {
+            try {
+              session.pty.resize(safeCols, safeRows);
+            } catch (err) {
+              if (managed) return reply({ ok: false, error: err.message });
+            }
             session.cols = safeCols;
             session.rows = safeRows;
             session.snapshot?.resize(safeCols, safeRows);
-            try {
-              session.pty.resize(safeCols, safeRows);
-            } catch {
-              // Ignore resize race
+            if (managed) {
+              broadcastEvent({ event: 'meta', sessionId: session.id, session: serializeSession(session) });
+              broadcastSessionsChanged();
             }
           }
         }
@@ -439,7 +566,13 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
           data: notice,
           seq: session.seq,
         });
-        spawnSessionPty(session);
+        try {
+          spawnSessionPty(session);
+        } catch (err) {
+          session.alive = false;
+          broadcastSessionsChanged();
+          return reply({ ok: false, error: err.message });
+        }
         const serialized = serializeSession(session);
         broadcastEvent({ event: 'meta', sessionId: session.id, session: serialized });
         broadcastSessionsChanged();
@@ -477,6 +610,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   }
 
   const server = net.createServer((socket) => {
+    connections.add(socket);
     socket.setEncoding('utf8');
     let buffer = '';
 
@@ -496,6 +630,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     });
 
     socket.on('close', () => {
+      connections.delete(socket);
       subscribers.delete(socket);
     });
 
@@ -523,9 +658,10 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       }
     }
     sessions.clear();
-    for (const sock of subscribers) {
+    for (const sock of connections) {
       sock.destroy();
     }
+    connections.clear();
     subscribers.clear();
     return new Promise((resolve) => {
       server.close(() => {
@@ -544,6 +680,13 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
   const ready = new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(socketPath, () => {
+      try {
+        chmodSync(socketPath, 0o600);
+      } catch (err) {
+        server.close();
+        reject(err);
+        return;
+      }
       server.off('error', reject);
       resolve({ server, socketPath, closeDaemon });
     });

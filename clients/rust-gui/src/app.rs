@@ -7,9 +7,13 @@ use crate::extra_keys::{apply_modifiers_to_input, layout_rows, ExtraKeyModifier}
 use crate::fonts::build_font_definitions;
 use crate::i18n::{strings, Lang, Strings};
 use crate::input::{encode_alt_text, encode_key, encode_paste};
-use crate::network::{BackendClient, BackendEvent};
-use crate::protocol::SessionInfo;
+use crate::network::{BackendClient, BackendEvent, ReviewSubmitError};
+use crate::protocol::{ReviewBody, ReviewResult, SessionInfo};
 use crate::renderer::{render_terminal, ContextAction, RendererState};
+use crate::session_indicators::{
+    display_session_name, format_session_meta, format_session_tooltip, paint_owner_icon,
+    paint_task_state_glyph, session_task_state, SessionOwner, TaskState,
+};
 use crate::terminal::{SearchMatch, TerminalEngine};
 use crate::themes::{find_theme, THEMES};
 use eframe::egui::{
@@ -17,13 +21,14 @@ use eframe::egui::{
     RichText, Stroke, StrokeKind, UiBuilder, ViewportCommand,
 };
 use raw_window_handle::HasDisplayHandle;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const BACKGROUND_IDLE_DISCONNECT: Duration = Duration::from_secs(60);
+const REVIEW_FEEDBACK_ID: &str = "review_feedback";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -162,6 +167,8 @@ pub struct ZTermGuiApp {
 
     sessions: Vec<SessionInfo>,
     active_session_id: Option<String>,
+    review_feedback: String,
+    review_requests: HashSet<String>,
     runtimes: HashMap<String, SessionRuntime>,
     events_connected: bool,
     bootstrapped: bool,
@@ -261,6 +268,8 @@ impl ZTermGuiApp {
             repaint,
             sessions: Vec::new(),
             active_session_id: None,
+            review_feedback: String::new(),
+            review_requests: HashSet::new(),
             runtimes: HashMap::new(),
             events_connected: false,
             bootstrapped: false,
@@ -371,13 +380,15 @@ impl ZTermGuiApp {
             }
         }
         self.active_session_id = Some(session_id.clone());
+        self.review_feedback.clear();
         let scrollback_lines = self.config.scrollback_lines.min(2000);
         let engine = {
             let rt = self.ensure_runtime(&session_id);
             rt.inactive_since = None;
             rt.engine.clone()
         };
-        let initial_size = self.viewport_measured.then_some(self.last_dims);
+        let initial_size = (self.viewport_measured && !self.session_is_managed(&session_id))
+            .then_some(self.last_dims);
         self.client.ensure_term_connected(
             &session_id,
             engine.clone(),
@@ -430,7 +441,7 @@ impl ZTermGuiApp {
             if !rt_title.is_empty() {
                 format!("{rt_title} — z-term")
             } else if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
-                format!("[{}] {} — z-term", s.index, s.name)
+                format!("[{}] {} — z-term", s.index, display_session_name(s, self.tr()))
             } else {
                 "z-term".to_string()
             }
@@ -460,9 +471,14 @@ impl ZTermGuiApp {
                         }
                     }
                 }
-                BackendEvent::SessionsUpdated(next) => {
+                BackendEvent::SessionsUpdated(mut next) => {
                     self.auth_open = false;
                     self.auth_error = false;
+                    for session in &mut next {
+                        if let Some(previous) = self.sessions.iter().find(|s| s.id == session.id) {
+                            session.preserve_review(previous);
+                        }
+                    }
                     self.sessions = next;
                     self.bootstrapped = true;
 
@@ -502,11 +518,33 @@ impl ZTermGuiApp {
                     self.switch_session(ctx, id);
                     self.show_toast(name);
                 }
-                BackendEvent::SessionUpdated(session) => {
+                BackendEvent::SessionUpdated(mut session) => {
                     if let Some(slot) = self.sessions.iter_mut().find(|s| s.id == session.id) {
+                        session.preserve_review(slot);
                         *slot = session;
                     }
                     self.update_window_title(ctx);
+                }
+                BackendEvent::ReviewSubmitted { session_id, outcome } => {
+                    if !self.review_requests.remove(&session_id) {
+                        continue;
+                    }
+                    match outcome {
+                        Ok(review) => {
+                            if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                                session.review = Some(review);
+                                session.review_pending = false;
+                            }
+                            self.update_window_title(ctx);
+                        }
+                        Err(ReviewSubmitError::Changed) => {
+                            self.client.fetch_sessions();
+                            self.show_toast(self.tr().review_conflict);
+                        }
+                        Err(ReviewSubmitError::Unavailable) => {
+                            self.show_toast(self.tr().review_failed);
+                        }
+                    }
                 }
                 BackendEvent::SessionRemoved(id) => {
                     self.client.disconnect_term(&id);
@@ -549,15 +587,16 @@ impl ZTermGuiApp {
                 }
                 BackendEvent::TermMeta {
                     session_id,
-                    session,
+                    mut session,
                 } => {
                     if let Some(slot) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                        session.preserve_review(slot);
                         *slot = session;
                     }
                     self.update_window_title(ctx);
                 }
                 BackendEvent::UploadedPaths { session_id, paths } => {
-                    if !paths.is_empty() {
+                    if !paths.is_empty() && !self.session_is_managed(&session_id) {
                         let count = paths.len();
                         let joined = format!("{} ", paths.join(" "));
                         self.client.send_input(&session_id, joined);
@@ -604,6 +643,10 @@ impl ZTermGuiApp {
         }
     }
 
+    fn session_is_managed(&self, id: &str) -> bool {
+        self.sessions.iter().any(|session| session.id == id && session.managed)
+    }
+
     fn paste_clipboard(&mut self) {
         self.paste_clipboard_with_text_fallback(None);
     }
@@ -612,6 +655,9 @@ impl ZTermGuiApp {
         let Some(id) = self.active_session_id.clone() else {
             return;
         };
+        if self.session_is_managed(&id) {
+            return;
+        }
         let Some(mode) = self.runtimes.get(&id).map(|rt| rt.engine.mode()) else {
             return;
         };
@@ -695,6 +741,9 @@ impl ZTermGuiApp {
         let Some(sid) = self.active_session_id.clone() else {
             return;
         };
+        if self.session_is_managed(&sid) {
+            return;
+        }
         let tx = self.file_picker_tx.clone();
         let repaint = Arc::clone(&self.repaint);
         let missing_msg = self.tr().toast_picker_missing.to_string();
@@ -790,7 +839,7 @@ impl ZTermGuiApp {
 
     fn handle_terminal_input(&mut self, ctx: &Context) {
         let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some();
-        if modal_open {
+        if modal_open || ctx.memory(|m| m.has_focus(egui::Id::new(REVIEW_FEEDBACK_ID))) {
             return;
         }
 
@@ -969,6 +1018,12 @@ impl ZTermGuiApp {
         let Some(sid) = self.active_session_id.clone() else {
             return;
         };
+        if self.session_is_managed(&sid) {
+            if events.iter().any(|event| matches!(event, Event::Copy)) {
+                self.copy_selection(ctx);
+            }
+            return;
+        }
         let active_alive = self
             .sessions
             .iter()
@@ -1157,6 +1212,8 @@ impl ZTermGuiApp {
         self.runtimes.clear();
         self.sessions.clear();
         self.active_session_id = None;
+        self.review_feedback.clear();
+        self.review_requests.clear();
         self.search_matches.clear();
         self.search_idx = None;
         self.client
@@ -1285,11 +1342,78 @@ impl ZTermGuiApp {
         }
     }
 
+    fn draw_review_strip(&mut self, ui: &mut egui::Ui, session: Option<&SessionInfo>) {
+        let Some(session) =
+            session.filter(|s| s.managed && (s.review_pending || s.review.is_some()))
+        else {
+            self.review_feedback.clear();
+            return;
+        };
+        let tr = self.tr();
+        let p = find_theme(&self.config.theme);
+        let in_flight = self.review_requests.contains(&session.id);
+        let mut result = None;
+        egui::Frame::new()
+            .fill(p.ui_surface)
+            .stroke(Stroke::new(1.0, p.ui_border))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(review) = &session.review {
+                    self.review_feedback.clear();
+                    let state = TaskState::from(review.result);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(state.label(tr)).strong().color(state.color()));
+                        if let Some(feedback) = &review.feedback {
+                            ui.add(egui::Label::new(feedback).truncate())
+                                .on_hover_text(feedback);
+                        }
+                    });
+                } else {
+                    ui.add_enabled_ui(!in_flight, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let width = (ui.available_width() - 200.0).clamp(75.0, 320.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.review_feedback)
+                                    .id(egui::Id::new(REVIEW_FEEDBACK_ID))
+                                    .hint_text(tr.review_feedback)
+                                    .desired_width(width),
+                            );
+                            if ui.button(tr.review_accept).clicked() {
+                                result = Some(ReviewResult::Accepted);
+                            }
+                            if ui.button(tr.task_needs_changes).clicked() {
+                                result = Some(ReviewResult::NeedsChanges);
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some(result) = result {
+            let feedback = self.review_feedback.trim();
+            if feedback.chars().count() > 1000 {
+                self.show_toast(tr.review_feedback_too_long);
+                return;
+            }
+            self.review_requests.insert(session.id.clone());
+            self.client.submit_review(
+                session.id.clone(),
+                ReviewBody { result, feedback: feedback.into() },
+            );
+        }
+    }
+
     fn chrome_allows_focus(&self, ctx: &Context) -> bool {
         self.settings_open
             || self.auth_open
             || self.rename_target.is_some()
             || self.search_open
+            || self.sessions.iter().any(|s| {
+                self.active_session_id.as_deref() == Some(s.id.as_str())
+                    && s.managed
+                    && s.review_pending
+                    && s.review.is_none()
+            })
             || ctx.memory(|m| m.any_popup_open())
     }
 
@@ -1325,7 +1449,7 @@ impl ZTermGuiApp {
                         .as_deref()
                         .and_then(|id| self.sessions.iter().find(|s| s.id == id))
                     {
-                        let title = format!("[{}] {}", active.index, active.name);
+                        let title = format!("[{}] {}", active.index, display_session_name(active, tr));
                         let badge = if active.alive {
                             if active.process_title.is_empty() {
                                 "bash"
@@ -1344,6 +1468,9 @@ impl ZTermGuiApp {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(title).strong().color(p.ui_text));
                                     ui.label(RichText::new(badge).size(11.0).color(p.ui_accent));
+                                    if active.managed {
+                                        ui.label(RichText::new(tr.managed_session).size(11.0).color(p.ui_muted));
+                                    }
                                 });
                             })
                             .response
@@ -1545,6 +1672,12 @@ impl ZTermGuiApp {
                         Stroke::NONE
                     };
 
+                    let owner = SessionOwner::from_managed(s.managed);
+                    let task_state = session_task_state(s);
+                    let owner_tip = owner.label(tr);
+                    let meta = format_session_meta(s, tr);
+                    let row_tooltip = format_session_tooltip(s, tr);
+
                     ui.push_id(&s.id, |ui| {
                         egui::Frame::new()
                             .fill(card_fill)
@@ -1554,33 +1687,33 @@ impl ZTermGuiApp {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    let btns_w = if s.alive { 54.0 } else { 78.0 };
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let owner_resp = paint_owner_icon(ui, owner, is_active, p, owner_tip);
+                                    let btns_w = if s.managed { 0.0 } else if s.alive { 54.0 } else { 78.0 };
                                     let info_w = (ui.available_width() - btns_w).max(60.0);
                                     let info_resp = ui
                                         .vertical(|ui| {
                                             ui.set_min_width(info_w);
                                             ui.set_max_width(info_w);
-                                            ui.label(
-                                                RichText::new(format!("[{}] {}", s.index, s.name))
-                                                    .strong()
-                                                    .color(p.ui_text),
-                                            );
-                                            let meta = if s.alive {
-                                                let proc = if s.process_title.is_empty() {
-                                                    "sh"
-                                                } else {
-                                                    s.process_title.as_str()
-                                                };
-                                                format!("{proc} · {}x{}", s.cols, s.rows)
-                                            } else {
-                                                format!(
-                                                    "{} ({})",
-                                                    tr.exited,
-                                                    s.exit_code.unwrap_or(0)
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                if let Some(state) = task_state {
+                                                    paint_task_state_glyph(ui, state);
+                                                }
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("[{}] {}", s.index, display_session_name(s, tr)))
+                                                            .strong()
+                                                            .color(p.ui_text),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            });
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(meta).size(11.0).color(p.ui_muted),
                                                 )
-                                            };
-                                            ui.label(
-                                                RichText::new(meta).size(11.0).color(p.ui_muted),
+                                                .truncate(),
                                             );
                                         })
                                         .response;
@@ -1591,10 +1724,14 @@ impl ZTermGuiApp {
                                             ui.id().with("select_session"),
                                             egui::Sense::CLICK,
                                         )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(row_tooltip);
 
                                     let mut action_clicked = false;
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if s.managed {
+                                            return;
+                                        }
                                         if chrome_small_button(ui, "✕")
                                             .on_hover_text(tr.close)
                                             .clicked()
@@ -1619,7 +1756,7 @@ impl ZTermGuiApp {
                                         }
                                     });
 
-                                    if !action_clicked && click_resp.clicked() {
+                                    if !action_clicked && (click_resp.clicked() || owner_resp.clicked()) {
                                         switch_to = Some(s.id.clone());
                                     }
                                 });
@@ -2415,6 +2552,9 @@ impl ZTermGuiApp {
         if self.config.extra_keys_layout == ExtraKeysLayout::Hidden || self.active_session_id.is_none() {
             return;
         }
+        if self.active_session_id.as_deref().is_some_and(|id| self.session_is_managed(id)) {
+            return;
+        }
         let rows = layout_rows(self.config.extra_keys_layout);
         if rows.is_empty() {
             return;
@@ -2519,9 +2659,11 @@ impl eframe::App for ZTermGuiApp {
             }
         }
         let mut osc52_text: Option<String> = None;
-        for rt in self.runtimes.values() {
+        for (id, rt) in &self.runtimes {
             if let Some(t) = rt.engine.take_pending_clipboard_copy() {
-                osc52_text = Some(t);
+                if !self.session_is_managed(id) {
+                    osc52_text = Some(t);
+                }
             }
         }
         if let Some(text) = osc52_text {
@@ -2565,6 +2707,8 @@ impl eframe::App for ZTermGuiApp {
                 };
 
                 let active_meta = self.sessions.iter().find(|s| s.id == sid).cloned();
+                let managed = active_meta.as_ref().is_some_and(|session| session.managed);
+                self.draw_review_strip(ui, active_meta.as_ref());
                 let theme = find_theme(&self.config.theme);
                 let font_size = self.config.font_size;
                 let cursor_style = self.config.cursor_style;
@@ -2589,7 +2733,11 @@ impl eframe::App for ZTermGuiApp {
                 let mut ime_cursor_rect = None;
 
                 if let Some(rt) = self.runtimes.get_mut(&sid) {
-                    let mut send_fn = |data: String| pending_pty.push(data);
+                    let mut send_fn = |data: String| {
+                        if !managed {
+                            pending_pty.push(data);
+                        }
+                    };
                     let out = render_terminal(
                         ui,
                         &rt.engine,
@@ -2599,7 +2747,7 @@ impl eframe::App for ZTermGuiApp {
                         cursor_blink,
                         bell_visual,
                         copy_on_select,
-                        mouse_mode,
+                        mouse_mode && !managed,
                         has_focus,
                         modal_open || pointer_over_sidebar_overlay,
                         &self.search_matches,
@@ -2611,8 +2759,10 @@ impl eframe::App for ZTermGuiApp {
                     );
                     self.last_dims = out.dims;
                     self.viewport_measured = true;
-                    rt.engine.resize(out.dims.0, out.dims.1);
-                    resized_dims = Some(out.dims);
+                    if !managed {
+                        rt.engine.resize(out.dims.0, out.dims.1);
+                        resized_dims = Some(out.dims);
+                    }
                     ime_cursor_rect = out.cursor_rect;
                     want_paste = out.wants_paste;
                     want_copy = out.copy_selection;
@@ -2715,11 +2865,13 @@ impl eframe::App for ZTermGuiApp {
                                             .size(12.0)
                                             .color(p.ui_muted),
                                         );
-                                        if chrome_button(ui, format!("↻ {}", tr.restart)).clicked() {
-                                            restart_sid = Some(meta.id.clone());
-                                        }
-                                        if chrome_button(ui, format!("✕ {}", tr.close)).clicked() {
-                                            kill_sid = Some(meta.id.clone());
+                                        if !meta.managed {
+                                            if chrome_button(ui, format!("↻ {}", tr.restart)).clicked() {
+                                                restart_sid = Some(meta.id.clone());
+                                            }
+                                            if chrome_button(ui, format!("✕ {}", tr.close)).clicked() {
+                                                kill_sid = Some(meta.id.clone());
+                                            }
                                         }
                                     });
                                 });

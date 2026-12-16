@@ -1,4 +1,4 @@
-const CACHE_NAME = 'z-term-shell-v14';
+const CACHE_NAME = 'z-term-shell-v17';
 
 const APP_SHELL_URLS = [
   '/',
@@ -6,6 +6,7 @@ const APP_SHELL_URLS = [
   '/styles.css',
   '/app.js',
   '/terminal-output.js',
+  '/session-indicators.js',
   '/i18n.js',
   '/themes.js',
   '/extra-keys.js',

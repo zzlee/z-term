@@ -1,7 +1,7 @@
 use crate::protocol::{
     encode_uri_component, guess_mime_type, http_url, ws_events_url, ws_term_url,
-    CreateSessionBody, EventsServerMsg, RenameBody, SessionEnvelope, SessionInfo, SessionsResponse,
-    TermClientMsg, TermServerMsg, UploadResponse,
+    CreateSessionBody, EventsServerMsg, RenameBody, ReviewBody, ReviewDecision, SessionEnvelope,
+    SessionInfo, SessionsResponse, TermClientMsg, TermServerMsg, UploadResponse,
 };
 use crate::terminal::TerminalEngine;
 use futures_util::{SinkExt, StreamExt};
@@ -23,6 +23,10 @@ pub enum BackendEvent {
     SessionsUpdated(Vec<SessionInfo>),
     SessionCreated(SessionInfo),
     SessionUpdated(SessionInfo),
+    ReviewSubmitted {
+        session_id: String,
+        outcome: Result<ReviewDecision, ReviewSubmitError>,
+    },
     SessionRemoved(String),
     AuthRequired,
     Toast(String),
@@ -39,6 +43,12 @@ pub enum BackendEvent {
         session_id: String,
         paths: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ReviewSubmitError {
+    Changed,
+    Unavailable,
 }
 
 enum OutboundMsg {
@@ -198,6 +208,49 @@ impl BackendClient {
                 _ => {
                     client.emit(BackendEvent::Toast("重新命名失敗".into()));
                 }
+            }
+        });
+    }
+
+    pub fn submit_review(&self, id: String, body: ReviewBody) {
+        let client = self.clone();
+        let credentials = self.credentials();
+        self.rt.spawn(async move {
+            let (base, token) = &credentials;
+            let mut auth_required = false;
+            let outcome = match http_url(base, &format!("/api/sessions/{id}/review")) {
+                Ok(url) => {
+                    let res = client
+                        .apply_auth(client.http.post(url).json(&body), token)
+                        .send()
+                        .await;
+                    match res {
+                        Ok(r) if r.status().is_success() => r
+                            .json::<SessionEnvelope>()
+                            .await
+                            .ok()
+                            .and_then(|envelope| envelope.session.review)
+                            .ok_or(ReviewSubmitError::Unavailable),
+                        Ok(r) if r.status() == StatusCode::CONFLICT => {
+                            Err(ReviewSubmitError::Changed)
+                        }
+                        Ok(r) if r.status() == StatusCode::UNAUTHORIZED => {
+                            auth_required = true;
+                            Err(ReviewSubmitError::Unavailable)
+                        }
+                        _ => Err(ReviewSubmitError::Unavailable),
+                    }
+                }
+                Err(_) => Err(ReviewSubmitError::Unavailable),
+            };
+            if client.credentials() == credentials {
+                if auth_required {
+                    client.emit(BackendEvent::AuthRequired);
+                }
+                client.emit(BackendEvent::ReviewSubmitted {
+                    session_id: id,
+                    outcome,
+                });
             }
         });
     }
@@ -539,7 +592,13 @@ impl BackendClient {
                                                 Message::Text(text) => {
                                                     if let Ok(msg) = serde_json::from_str::<TermServerMsg>(&text) {
                                                         match msg {
-                                                            TermServerMsg::Init { .. } | TermServerMsg::Output { .. } => {
+                                                            TermServerMsg::Init { ref session, .. } => {
+                                                                if session.managed {
+                                                                    engine.resize(session.cols, session.rows);
+                                                                }
+                                                                engine.apply_server_msg(&msg);
+                                                            }
+                                                            TermServerMsg::Output { .. } => {
                                                                 engine.apply_server_msg(&msg);
                                                             }
                                                             TermServerMsg::Exit { exit_code, auto_closed } => {
@@ -550,6 +609,9 @@ impl BackendClient {
                                                                 });
                                                             }
                                                             TermServerMsg::Meta { session } => {
+                                                                if session.managed {
+                                                                    engine.resize(session.cols, session.rows);
+                                                                }
                                                                 client.emit(BackendEvent::TermMeta {
                                                                     session_id: sid.clone(),
                                                                     session,

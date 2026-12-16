@@ -711,6 +711,9 @@ mod tests {
             exit_code: None,
             pid: None,
             process_title: "bash".into(),
+            managed: false,
+            review_pending: false,
+            review: None,
             client_count: 1,
         }
     }

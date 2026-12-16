@@ -337,6 +337,28 @@ export function createAppServer({
     }
   });
 
+  app.post('/api/sessions/:id/review', async (req, res) => {
+    const sessionId = req.params.id;
+    if (manager.getSession(sessionId)) {
+      return res.status(403).json({ error: 'Review requires a managed session' });
+    }
+    if (!daemonClient) return res.status(404).json({ error: 'Session not found' });
+    const { result, feedback } = req.body || {};
+    try {
+      const { session, reused } = await daemonClient.request({ op: 'review', sessionId, result, feedback });
+      return res.json({ session, reused });
+    } catch (err) {
+      const status = {
+        SESSION_CONTROLLED: 403,
+        SESSION_NOT_FOUND: 404,
+        INVALID_REVIEW: 400,
+        REVIEW_NOT_PENDING: 409,
+        REVIEW_CONFLICT: 409,
+      }[err.code] ?? 503;
+      return res.status(status).json({ error: status === 503 ? 'Review unavailable' : err.message, code: err.code });
+    }
+  });
+
   app.patch('/api/sessions/:id', async (req, res) => {
     const { name } = req.body || {};
     const id = req.params.id;
@@ -351,7 +373,7 @@ export function createAppServer({
       }
       return res.json({ session: updated });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Rename failed' });
+      return res.status(err.code === 'SESSION_CONTROLLED' ? 403 : 500).json({ error: err.message || 'Rename failed' });
     }
   });
 
@@ -368,7 +390,7 @@ export function createAppServer({
       }
       return res.json({ session: restarted });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Restart failed' });
+      return res.status(err.code === 'SESSION_CONTROLLED' ? 403 : 500).json({ error: err.message || 'Restart failed' });
     }
   });
 
@@ -385,7 +407,7 @@ export function createAppServer({
       }
       return res.json({ ok: true });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Delete failed' });
+      return res.status(err.code === 'SESSION_CONTROLLED' ? 403 : 500).json({ error: err.message || 'Delete failed' });
     }
   });
 

@@ -1,0 +1,91 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { DaemonClient } from './daemon-client.js';
+import { listReviewDecisions } from './reviews.js';
+
+const daemon = new DaemonClient({ autoSpawn: false, subscribe: false });
+const server = new McpServer({ name: 'z-term', version: '1.0.0' });
+const sessionId = z.string().min(1).max(128);
+const requestId = z.string().min(1).max(128);
+const title = z.string().trim().min(1).max(48);
+const cols = z.number().int().min(2).max(500);
+const rows = z.number().int().min(1).max(200);
+
+function register(name, description, inputSchema, request) {
+  server.registerTool(name, { description, inputSchema }, async (input) => {
+    try {
+      await daemon.ensureConnected();
+      const capability = await daemon.request({ op: 'ping' });
+      if (capability.managedSessions !== 1) {
+        throw new Error('This z-termd daemon needs an upgrade and restart before it can manage z-tasks sessions');
+      }
+      const { op, ...options } = request(input);
+      const { id, ok, ...result } = await daemon.request({ ...options, op: `managed.${op}` });
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    } catch (err) {
+      const message = err.code === 'ENOENT' || err.code === 'ECONNREFUSED'
+        ? 'Unable to connect to z-termd. Start z-term with its native daemon enabled and check ZTERM_DAEMON_SOCK.'
+        : err.message;
+      return { content: [{ type: 'text', text: message }], isError: true };
+    }
+  });
+}
+
+register('list_sessions', 'List sessions controlled by z-tasks, including exited sessions retained for inspection.', {},
+  () => ({ op: 'list' }));
+
+server.registerTool('list_review_decisions', {
+  description: 'Read saved human review decisions, even while z-termd is offline. Reconcile using each decision id. Optionally filter by sessionId or taskId.',
+  inputSchema: { sessionId: sessionId.optional(), taskId: z.string().min(1).max(128).optional() },
+}, (filters) => {
+  try {
+    const result = { decisions: listReviewDecisions(daemon.socketPath, filters) };
+    return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+  } catch (err) {
+    return { content: [{ type: 'text', text: `Unable to read saved reviews: ${err.message}` }], isError: true };
+  }
+});
+
+register('create_session', 'Start an interactive shell or launch an executable with argv in an absolute working directory. Retry with the same requestId and options to reuse the session.', {
+  requestId,
+  cwd: z.string().min(1).max(4096),
+  name: title.optional(),
+  taskId: z.string().min(1).max(128).optional(),
+  command: z.string().min(1).max(4096).optional().describe('Executable name or path. Omit to open the default shell.'),
+  args: z.array(z.string().max(32768)).max(64).optional(),
+  cols: cols.optional(),
+  rows: rows.optional(),
+}, (params) => ({ op: 'create', params }));
+
+register('read_session', 'Read recent rendered text, or pass since to read bounded ANSI output starting at that cursor. Use nextSeq to continue an ANSI read and check gap for expired history.', {
+  sessionId,
+  since: z.number().int().min(0).optional(),
+  maxChars: z.number().int().min(1).max(32768).optional(),
+}, (options) => ({ op: 'read', ...options }));
+
+register('send_input', 'Write text or key sequences to a live PTY. Set submit to append Enter. A successful write does not indicate agent readiness or task completion. Retry ambiguous writes with the same requestId and input.', {
+  sessionId,
+  requestId,
+  text: z.string().max(32768).default(''),
+  submit: z.boolean().default(false),
+}, ({ text, submit, ...options }) => ({ op: 'write', data: submit ? `${text}\r` : text, ...options }));
+
+register('rename_session', 'Change the title shown by z-term clients.', { sessionId, name: title },
+  (options) => ({ op: 'rename', ...options }));
+
+register('resize_session', 'Set the PTY dimensions for a managed session.', { sessionId, cols, rows },
+  (options) => ({ op: 'resize', ...options }));
+
+register('restart_session', 'Stop the current managed process and restart the session with its original launch options.', { sessionId },
+  (options) => ({ op: 'restart', ...options }));
+
+register('close_session', 'Stop the managed process and remove its session and output from z-termd.', { sessionId },
+  (options) => ({ op: 'kill', ...options }));
+
+const transport = new StdioServerTransport();
+server.server.onclose = () => daemon.close();
+process.stdin.once('end', () => {
+  server.close().catch(() => daemon.close());
+});
+await server.connect(transport);
