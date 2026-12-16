@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 
 const BACKGROUND_IDLE_DISCONNECT: Duration = Duration::from_secs(60);
 const REVIEW_FEEDBACK_ID: &str = "review_feedback";
+const SIDEBAR_OVERLAY_WIDTH: f32 = 258.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -1308,7 +1309,10 @@ impl ZTermGuiApp {
         let overlay_rect = self.sidebar_overlay_rect.unwrap_or_else(|| {
             egui::Rect::from_min_max(
                 egui::Pos2::new(screen_rect.left(), self.topbar_bottom_y),
-                egui::Pos2::new(screen_rect.left() + 256.0, screen_rect.bottom()),
+                egui::Pos2::new(
+                    screen_rect.left() + screen_rect.width().min(SIDEBAR_OVERLAY_WIDTH),
+                    screen_rect.bottom(),
+                ),
             )
         });
         let in_keep_zone = pointer_pos.is_some_and(|p| {
@@ -1653,9 +1657,50 @@ impl ZTermGuiApp {
         let mut restart_req: Option<String> = None;
         let mut kill_req: Option<String> = None;
 
+        // Lay out the footer first so the list scrolls within the space left above it.
+        let mut footer = ui.new_child(
+            UiBuilder::new()
+                .id_salt("sidebar_footer")
+                .layout(Layout::bottom_up(Align::LEFT)),
+        );
+        let (new_session, failsafe) = sidebar_button_row(
+            &mut footer,
+            32.0,
+            egui::Button::new(RichText::new(tr.new_session).color(Color32::BLACK))
+                .fill(p.ui_accent),
+            egui::Button::new(tr.failsafe),
+        );
+        if new_session.clicked() || failsafe.clicked() {
+            self.client
+                .create_session(failsafe.clicked(), self.last_dims.0, self.last_dims.1);
+            collapse_if_auto = true;
+        }
+
+        footer.add_space(4.0);
+        let extra_btn = if self.config.extra_keys_layout != ExtraKeysLayout::Hidden {
+            egui::Button::new(RichText::new(tr.extra_keys).color(p.ui_accent))
+                .stroke(Stroke::new(1.0, p.ui_accent))
+        } else {
+            egui::Button::new(tr.extra_keys)
+        };
+        let (extra, settings) =
+            sidebar_button_row(&mut footer, 28.0, extra_btn, egui::Button::new(tr.settings));
+        if extra.on_hover_text(tr.extra_keys_tip).clicked() {
+            self.toggle_extra_keys();
+        }
+        if settings.clicked() {
+            self.settings_draft = self.config.clone();
+            self.settings_tab = SettingsTab::General;
+            self.recording_shortcut = None;
+            self.settings_open = true;
+            collapse_if_auto = true;
+        }
+
         egui::ScrollArea::vertical()
             .id_salt("session_list_scroll")
-            .max_height((ui.available_height() - 84.0).max(80.0))
+            .max_height((footer.available_height() - 4.0).max(0.0))
+            .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 for s in &self.sessions {
                     let is_active = self.active_session_id.as_deref() == Some(s.id.as_str());
@@ -1687,144 +1732,73 @@ impl ZTermGuiApp {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     let owner_resp = paint_owner_icon(ui, owner, is_active, p, owner_tip);
-                                    let btns_w = if s.managed { 0.0 } else if s.alive { 54.0 } else { 78.0 };
-                                    let info_w = (ui.available_width() - btns_w).max(60.0);
-                                    let info_resp = ui
-                                        .vertical(|ui| {
-                                            ui.set_min_width(info_w);
-                                            ui.set_max_width(info_w);
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                if let Some(state) = task_state {
-                                                    paint_task_state_glyph(ui, state);
-                                                }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if !s.managed {
+                                            if chrome_small_button(ui, "✕")
+                                                .on_hover_text(tr.close)
+                                                .clicked()
+                                            {
+                                                kill_req = Some(s.id.clone());
+                                            }
+                                            if chrome_small_button(ui, "✎")
+                                                .on_hover_text(tr.rename)
+                                                .clicked()
+                                            {
+                                                rename_req = Some((s.id.clone(), s.name.clone()));
+                                            }
+                                            if !s.alive
+                                                && chrome_small_button(ui, "↻")
+                                                    .on_hover_text(tr.restart)
+                                                    .clicked()
+                                            {
+                                                restart_req = Some(s.id.clone());
+                                            }
+                                        }
+                                        let info_resp = ui
+                                            .vertical(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    if let Some(state) = task_state {
+                                                        paint_task_state_glyph(ui, state);
+                                                    }
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!("[{}] {}", s.index, display_session_name(s, tr)))
+                                                                .strong()
+                                                                .color(p.ui_text),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
                                                 ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(format!("[{}] {}", s.index, display_session_name(s, tr)))
-                                                            .strong()
-                                                            .color(p.ui_text),
+                                                        RichText::new(meta).size(11.0).color(p.ui_muted),
                                                     )
                                                     .truncate(),
                                                 );
-                                            });
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(meta).size(11.0).color(p.ui_muted),
-                                                )
-                                                .truncate(),
-                                            );
-                                        })
-                                        .response;
+                                            })
+                                            .response;
 
-                                    let click_resp = ui
-                                        .interact(
-                                            info_resp.rect,
-                                            ui.id().with("select_session"),
-                                            egui::Sense::CLICK,
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(row_tooltip);
+                                        let click_resp = ui
+                                            .interact(
+                                                info_resp.rect,
+                                                ui.id().with("select_session"),
+                                                egui::Sense::CLICK,
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(row_tooltip);
 
-                                    let mut action_clicked = false;
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if s.managed {
-                                            return;
-                                        }
-                                        if chrome_small_button(ui, "✕")
-                                            .on_hover_text(tr.close)
-                                            .clicked()
-                                        {
-                                            kill_req = Some(s.id.clone());
-                                            action_clicked = true;
-                                        }
-                                        if chrome_small_button(ui, "✎")
-                                            .on_hover_text(tr.rename)
-                                            .clicked()
-                                        {
-                                            rename_req = Some((s.id.clone(), s.name.clone()));
-                                            action_clicked = true;
-                                        }
-                                        if !s.alive
-                                            && chrome_small_button(ui, "↻")
-                                                .on_hover_text(tr.restart)
-                                                .clicked()
-                                        {
-                                            restart_req = Some(s.id.clone());
-                                            action_clicked = true;
+                                        if click_resp.clicked() || owner_resp.clicked() {
+                                            switch_to = Some(s.id.clone());
                                         }
                                     });
-
-                                    if !action_clicked && (click_resp.clicked() || owner_resp.clicked()) {
-                                        switch_to = Some(s.id.clone());
-                                    }
                                 });
                             });
                     });
                     ui.add_space(3.0);
                 }
             });
-
-        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            ui.horizontal(|ui| {
-                let half = (ui.available_width() - 6.0) / 2.0;
-                if ui
-                    .add_sized(
-                        [half, 32.0],
-                        egui::Button::new(RichText::new(tr.new_session).color(Color32::BLACK))
-                            .fill(p.ui_accent)
-                            .sense(egui::Sense::CLICK),
-                    )
-                    .clicked()
-                {
-                    self.client
-                        .create_session(false, self.last_dims.0, self.last_dims.1);
-                    collapse_if_auto = true;
-                }
-                if ui
-                    .add_sized(
-                        [half, 32.0],
-                        egui::Button::new(tr.failsafe).sense(egui::Sense::CLICK),
-                    )
-                    .clicked()
-                {
-                    self.client
-                        .create_session(true, self.last_dims.0, self.last_dims.1);
-                    collapse_if_auto = true;
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let half = (ui.available_width() - 6.0) / 2.0;
-                let extra_active = self.config.extra_keys_layout != ExtraKeysLayout::Hidden;
-                let extra_btn = if extra_active {
-                    egui::Button::new(RichText::new(tr.extra_keys).color(p.ui_accent))
-                        .stroke(Stroke::new(1.0, p.ui_accent))
-                        .sense(egui::Sense::CLICK)
-                } else {
-                    egui::Button::new(tr.extra_keys).sense(egui::Sense::CLICK)
-                };
-                if ui
-                    .add_sized([half, 28.0], extra_btn)
-                    .on_hover_text(tr.extra_keys_tip)
-                    .clicked()
-                {
-                    self.toggle_extra_keys();
-                }
-                if ui
-                    .add_sized(
-                        [half, 28.0],
-                        egui::Button::new(tr.settings).sense(egui::Sense::CLICK),
-                    )
-                    .clicked()
-                {
-                    self.settings_draft = self.config.clone();
-                    self.settings_tab = SettingsTab::General;
-                    self.recording_shortcut = None;
-                    self.settings_open = true;
-                    collapse_if_auto = true;
-                }
-            });
-        });
 
         if let Some(id) = switch_to {
             self.switch_session(ctx, id);
@@ -1857,14 +1831,21 @@ impl ZTermGuiApp {
         let p = find_theme(&self.config.theme);
         let frame = egui::Frame::new()
             .fill(p.ui_surface)
-            .inner_margin(egui::Margin::same(10))
-            .stroke(Stroke::new(1.0, p.ui_border));
+            .inner_margin(egui::Margin::same(11));
 
         egui::SidePanel::left("sidebar")
             .frame(frame)
             .default_width(250.0)
             .width_range(190.0..=340.0)
             .show(ctx, |ui| {
+                // Keep the border inside the resizable panel's width.
+                ui.painter().rect_stroke(
+                    ui.clip_rect(),
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, p.ui_border),
+                    StrokeKind::Inside,
+                );
+                ui.set_width(ui.available_width());
                 self.draw_sidebar_contents(ctx, ui);
             });
     }
@@ -1876,8 +1857,6 @@ impl ZTermGuiApp {
         let p = find_theme(&self.config.theme);
         let screen_rect = ctx.screen_rect();
         if self.sidebar_hover_open {
-            let overlay_h = (screen_rect.bottom() - self.topbar_bottom_y).max(120.0);
-            let inner_h = (overlay_h - 20.0).max(80.0);
             let frame = egui::Frame::new()
                 .fill(p.ui_surface)
                 .inner_margin(egui::Margin::same(10))
@@ -1893,9 +1872,11 @@ impl ZTermGuiApp {
                 .fixed_pos(egui::Pos2::new(screen_rect.left(), self.topbar_bottom_y))
                 .show(ctx, |ui| {
                     frame.show(ui, |ui| {
-                        ui.set_width(236.0);
-                        ui.set_min_height(inner_h);
-                        ui.set_max_height(inner_h);
+                        let margins = frame.total_margin().sum();
+                        let width = screen_rect.width().min(SIDEBAR_OVERLAY_WIDTH);
+                        let height = screen_rect.bottom() - self.topbar_bottom_y;
+                        ui.set_width((width - margins.x).max(0.0));
+                        ui.set_height((height - margins.y).max(0.0));
                         self.draw_sidebar_contents(ctx, ui);
                     });
                 });
@@ -2966,6 +2947,25 @@ fn key_digit(key: Key) -> Option<u32> {
         Key::Num9 => Some(9),
         _ => None,
     }
+}
+
+fn sidebar_button_row(
+    ui: &mut egui::Ui,
+    height: f32,
+    left: egui::Button<'_>,
+    right: egui::Button<'_>,
+) -> (egui::Response, egui::Response) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let half = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(0.0);
+            let left = ui.add_sized([half, height], left.truncate());
+            let right = ui.add_sized([ui.available_width(), height], right.truncate());
+            (left, right)
+        },
+    )
+    .inner
 }
 
 fn chrome_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
