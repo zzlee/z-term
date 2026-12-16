@@ -23,6 +23,7 @@ const MOBILE_SNAPSHOT_SCROLLBACK_LINES = 300;
 const DESKTOP_SNAPSHOT_SCROLLBACK_LINES = 1000;
 const BACKGROUND_WS_IDLE_MS = 10_000;
 const MAX_BACKGROUND_PENDING_CHARS = 128 * 1024;
+const MAX_WEBGL_CONTEXTS = 4;
 
 const DEFAULT_SETTINGS = {
   language: 'zh-TW',
@@ -85,11 +86,13 @@ class ZTermApp {
     this.activeSessionId = null;
     this.runtimes = new Map();
     this.webglLru = [];
-    this.maxWebglContexts = this.isCoarsePointer() ? 3 : 4;
-    this.webglUnavailable = false;
+    // Prefer xterm's DOM renderer on touch-first devices: WebGL can drop
+    // glyphs without reporting context loss in mobile browsers and PWAs.
+    this.webglDisabled = this.isCoarsePointer();
     this._lastSessionListKey = '';
     this.terminalFrame = null;
     this.fitPending = false;
+    this.redrawPending = false;
     this.selectionUIPending = false;
     this.eventsWs = null;
     this.eventsReconnectTimer = null;
@@ -955,14 +958,14 @@ class ZTermApp {
   }
 
   enableWebgl(rt) {
-    if (this.webglUnavailable) return;
+    if (this.webglDisabled) return;
     if (rt.webglAddon) {
       this.webglLru = this.webglLru.filter((id) => id !== rt.id);
       this.webglLru.push(rt.id);
       return;
     }
 
-    while (this.webglLru.length >= this.maxWebglContexts) {
+    while (this.webglLru.length >= MAX_WEBGL_CONTEXTS) {
       const evictId = this.webglLru.shift();
       if (evictId === rt.id) continue;
       const victim = this.runtimes.get(evictId);
@@ -988,7 +991,7 @@ class ZTermApp {
     } catch {
       // xterm's DOM renderer remains available when WebGL cannot initialize.
       addon?.dispose();
-      this.webglUnavailable = true;
+      this.webglDisabled = true;
     }
   }
 
@@ -1295,21 +1298,24 @@ class ZTermApp {
     this.scheduleTerminalFrame({ fit: true });
   }
 
-  scheduleTerminalFrame({ fit = false, selection = false } = {}) {
+  scheduleTerminalFrame({ fit = false, redraw = false, selection = false } = {}) {
     this.fitPending ||= fit;
+    this.redrawPending ||= redraw;
     this.selectionUIPending ||= selection;
     if (this.terminalFrame !== null) return;
     this.terminalFrame = requestAnimationFrame(() => {
       this.terminalFrame = null;
       const fit = this.fitPending;
+      const redraw = this.redrawPending;
       const selection = this.selectionUIPending;
-      this.fitPending = this.selectionUIPending = false;
+      this.fitPending = this.redrawPending = this.selectionUIPending = false;
       const rt = this.runtimes.get(this.activeSessionId);
       if (!rt) return;
       if (fit) {
         rt.fitAddon.fit();
         this.sendTerminalSize(rt);
       }
+      if (redraw) rt.term.refresh(0, rt.term.rows - 1);
       this.updateScrollBottomButton(rt);
       if (fit || selection) this.updateSelectionUI(rt);
     });
@@ -2751,6 +2757,18 @@ class ZTermApp {
       } else {
         this.el.authError.classList.remove('hidden');
       }
+    });
+
+    // Resuming a suspended page may not fire a resize. Redraw the existing
+    // buffer even when the fit doesn't change the terminal dimensions.
+    const redrawOnResume = () => {
+      if (document.visibilityState === 'visible') {
+        this.scheduleTerminalFrame({ fit: true, redraw: true });
+      }
+    };
+    document.addEventListener('visibilitychange', redrawOnResume);
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) redrawOnResume();
     });
 
     // Width changes reflow xterm's history. Fit once after resize/keyboard animation settles.
