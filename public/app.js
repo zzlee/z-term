@@ -1335,7 +1335,7 @@ class ZTermApp {
         const agent = dispatcher.agent === 'codex' ? 'Codex' : dispatcher.agent;
         const id = dispatcher.sessionId;
         const shortId = `${id.length > 8 ? '…' : ''}${id.slice(-8)}`;
-        title = [agent, label, shortId].filter(Boolean).join(' · ');
+        title = [label, agent, shortId].filter(Boolean).join(' · ');
       }
       const counts = tr.sessionGroupCounts(sessions.length, review, waiting);
       header.title = dispatcher ? `${title}\n${dispatcher.sessionId}\n${counts}` : `${title}\n${counts}`;

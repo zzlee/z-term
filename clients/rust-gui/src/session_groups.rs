@@ -41,7 +41,7 @@ impl SessionGroup<'_> {
         let prefix = if start > 0 { "…" } else { "" };
         let short_id = format!("{prefix}{}", &id[start..]);
         match self.label {
-            Some(label) => format!("{agent} · {label} · {short_id}"),
+            Some(label) => format!("{label} · {agent} · {short_id}"),
             None => format!("{agent} · {short_id}"),
         }
     }
@@ -129,8 +129,9 @@ mod tests {
         );
         assert_eq!(
             groups[1].title("Ungrouped"),
-            "Codex · Latest label · …sation-1"
+            "Latest label · Codex · …sation-1"
         );
+        assert_eq!(groups[0].title("Ungrouped"), "agy · …sation-1");
     }
 
     #[test]
