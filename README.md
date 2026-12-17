@@ -21,16 +21,22 @@ The browser keeps up to 20,000 scrollback lines per terminal (5,000 on coarse-po
 
 Start z-term with its native daemon enabled. Configure the MCP client on that host to launch `z-term mcp` with no additional arguments. Use the installed executable's absolute path if the client has a limited PATH. For a source checkout, run `npm ci`, start z-term with `npm start`, and use `node /path/to/z-term/src/mcp.js` as the MCP command. Use the same `ZTERM_DAEMON_SOCK` for both processes when overriding the default.
 
-After upgrading an existing installation, an already-running daemon may still be the previous version. Finish or save its active work before running `z-term restart --all` to load the new daemon. The MCP server reports an error if it connects to an older daemon.
+After upgrading an existing installation, an already-running daemon may still be the previous version. Finish or save its active work before running `z-term restart --all` to load the new daemon. The MCP server reports an error when the running daemon lacks a capability required by the request.
 
 | Tool | Behavior |
 | --- | --- |
-| `create_session` | Takes an absolute `cwd` and a unique `requestId`. Optionally takes `name`, `taskId`, `cols`, `rows`, and an executable `command` with `args`. With no command it opens the default interactive shell. Returns a stable session ID for the lifetime of the daemon session. |
+| `create_session` | Takes an absolute `cwd` and a unique `requestId`. Optionally takes `name`, `taskId`, `dispatcher`, `cols`, `rows`, and an executable `command` with `args`. With no command it opens the default interactive shell. Returns a stable session ID for the lifetime of the daemon session. |
 | `list_sessions` | Lists managed sessions, including exited processes still available for inspection. |
 | `list_review_decisions` | Lists saved human decisions, optionally filtered by `sessionId` or `taskId`. Use the decision `id` to reconcile repeated reads idempotently. Each record includes `result`, `decidedAt`, session and task identity, and optional `feedback`. |
 | `read_session` | Pass `sessionId` for recent rendered text or add `since` for raw ANSI output. Continue incremental reads with `nextSeq`, and check `hasMore` and `gap`. Start with `since: 0` to read from the beginning of available history. |
 | `send_input` | Takes `sessionId`, `requestId`, raw `text`, and optional `submit: true` to append Enter. Acknowledges writing to the PTY. Use a new request ID for each intentional write. |
 | `rename_session`, `resize_session`, `restart_session`, `close_session` | Control the managed session. Closing removes it and its terminal output from the daemon. |
+
+To group workers by the dispatching conversation, explicitly pass `dispatcher: { agent, sessionId, label? }` when creating each worker. Use `agent: "codex"` with the manager's `CODEX_THREAD_ID`, or `agent: "agy"` with its `ANTIGRAVITY_CONVERSATION_ID`. Read the ID in the manager's tool environment. Omit `dispatcher` when the original conversation ID is unavailable. The MCP server asks for a daemon upgrade when a request includes this option and the running daemon lacks support.
+
+The conversation ID is case-sensitive and accepts 1–128 ASCII letters, digits, dots, underscores or hyphens. The optional label accepts 1–80 characters on one line. Surrounding whitespace is trimmed from both fields. The normalized object appears in session responses, session lists and session events. A restart of the worker process keeps its session ID and dispatcher metadata. For a repeated `requestId` that refers to an existing session, changing or omitting any previously supplied dispatcher field is a conflict.
+
+Both GUIs put personal terminals first, group managed sessions by agent and conversation ID, and collect earlier sessions without dispatcher metadata under the initially collapsed **Ungrouped** section. Group headers show the total, pending review and waiting for action counts. Each GUI remembers its group preferences locally and opens the matching group when you switch to one of its terminals.
 
 The WebUI and native GUI support keyboard input, shortcuts, paste and viewport resizing for managed sessions through the same z-term access boundary as personal sessions. Concurrent viewers and MCP clients share one PTY input stream. GUI writes are sent once, with an error shown if the daemon rejects a write or its acknowledgment is lost. A single managed GUI input message can contain up to 1 MiB of UTF-8 text. Sessions created in either GUI are personal and accessible for control only through the ordinary z-term interface. The MCP server connects through a Unix socket restricted to the daemon's Unix account; give the MCP configuration to a client you trust to run commands as that account.
 

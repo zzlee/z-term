@@ -849,6 +849,44 @@ body {
   padding: 4px 8px;
 }
 
+.session-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  margin-bottom: 4px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-elevated);
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-group-counts {
+  flex-shrink: 0;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-group-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 8px;
+}
+
 .session-item {
   position: relative;
   display: flex;

@@ -9,6 +9,7 @@ import { EXTRA_KEY_LAYOUTS, applyModifiersToInput } from './extra-keys.js';
 import { getTranslator } from './i18n.js';
 import { applyTerminalOutput, shouldSuppressTerminalInput } from './terminal-output.js';
 import { describeSessionIndicators, displaySessionName } from './session-indicators.js';
+import { dispatcherGroupKey, groupSessions, isGroupCollapsed } from './session-groups.js';
 import {
   DEFAULT_SHORTCUTS, MODIFIER_COMBINATIONS, findShortcut, formatShortcut, shortcutFromEvent,
 } from './shortcuts.js';
@@ -176,6 +177,7 @@ const DEFAULT_SETTINGS = {
   minimalBar: false,
   sidebarPinned: false,
   sidebarWidth: 280,
+  collapsedGroups: {},
   shortcuts: DEFAULT_BINDINGS,
 };
 
@@ -186,6 +188,8 @@ function loadSettings() {
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
+      collapsedGroups: saved?.collapsedGroups && typeof saved.collapsedGroups === 'object'
+        ? saved.collapsedGroups : {},
       shortcuts: { ...DEFAULT_BINDINGS, ...saved?.shortcuts },
     };
   } catch {
@@ -1101,6 +1105,10 @@ class ZTermApp {
 
   switchSession(sessionId) {
     if (!sessionId) return;
+    const group = dispatcherGroupKey(this.sessions.find((session) => session.id === sessionId));
+    if (group && isGroupCollapsed(this.settings.collapsedGroups, group)) {
+      this.setGroupCollapsed(group, false);
+    }
     const previous = this.runtimes.get(this.activeSessionId);
     if (previous && previous.id !== sessionId) {
       // Another viewer may resize this PTY while it is in the background.
@@ -1290,112 +1298,167 @@ class ZTermApp {
     this.el.exitedBanner.classList.remove('hidden');
   }
 
+  setGroupCollapsed(group, collapsed) {
+    this.settings.collapsedGroups = { ...this.settings.collapsedGroups, [group]: collapsed };
+    saveSettings(this.settings);
+  }
+
   renderSessionList() {
-    const key = `${this.settings.language}|${this.activeSessionId || ''}|${this.sessions
-      .map((s) => `${s.id}:${s.index}:${s.name}:${s.alive}:${s.tmux}:${s.managed}:${s.processTitle}:${s.cols}x${s.rows}:${s.exitCode ?? ''}:${s.review?.id ?? ''}`)
-      .join('\n')}`;
+    const key = JSON.stringify([
+      this.settings.language, this.activeSessionId, this.settings.collapsedGroups,
+      this.sessions.map((s) => [
+        s.id, s.index, s.name, s.alive, s.tmux, s.managed, s.processTitle, s.cols, s.rows,
+        s.exitCode, s.review?.id, s.dispatcher,
+      ]),
+    ]);
     if (key === this._lastSessionListKey) return;
     this._lastSessionListKey = key;
 
-    this.el.sessionList.innerHTML = '';
+    const list = this.el.sessionList;
+    const focusedGroup = list.contains(document.activeElement) ? document.activeElement.dataset.group : undefined;
+    list.replaceChildren();
     const tr = this.t();
-    for (const session of this.sessions) {
-      const indicator = describeSessionIndicators(session, tr);
-      const li = document.createElement('li');
-      const taskClass = indicator.taskState ? ` task-state-${indicator.taskState.key}` : '';
-      li.className = `session-item${session.id === this.activeSessionId ? ' active' : ''} is-${indicator.owner}${taskClass}`;
-      li.setAttribute('role', 'option');
-      li.setAttribute('aria-selected', String(session.id === this.activeSessionId));
-      li.dataset.owner = indicator.owner;
-      if (indicator.taskState) {
-        li.dataset.taskState = indicator.taskState.key;
-        li.dataset.taskStatus = indicator.taskState.status;
+    list.setAttribute('aria-label', tr.sessionList);
+    const { personal, groups } = groupSessions(this.sessions);
+    for (const session of personal) list.appendChild(this.renderSessionRow(session, tr));
+    for (const group of groups) {
+      const { key, dispatcher, label, sessions, review, waiting } = group;
+      const collapsed = isGroupCollapsed(this.settings.collapsedGroups, key);
+      const entry = document.createElement('li');
+      const header = document.createElement('button');
+      header.type = 'button';
+      header.className = 'session-group-header';
+      header.dataset.group = key;
+      header.setAttribute('aria-expanded', String(!collapsed));
+      let title = tr.ungroupedSessions;
+      if (dispatcher) {
+        const agent = dispatcher.agent === 'codex' ? 'Codex' : dispatcher.agent;
+        const id = dispatcher.sessionId;
+        const shortId = `${id.length > 8 ? '…' : ''}${id.slice(-8)}`;
+        title = [agent, label, shortId].filter(Boolean).join(' · ');
       }
-      li.title = indicator.rowTooltip;
+      const counts = tr.sessionGroupCounts(sessions.length, review, waiting);
+      header.title = dispatcher ? `${title}\n${dispatcher.sessionId}\n${counts}` : `${title}\n${counts}`;
+      header.setAttribute('aria-label', `${title}. ${counts}`);
 
-      const ownerIcon = document.createElement('span');
-      ownerIcon.className = `session-owner-icon is-${indicator.owner}`;
-      ownerIcon.setAttribute('role', 'img');
-      ownerIcon.setAttribute('aria-label', indicator.ownerLabel);
-      ownerIcon.title = indicator.ownerLabel;
-      ownerIcon.appendChild(createOwnerIconSvg(indicator.owner));
-
-      const info = document.createElement('div');
-      info.className = 'session-item-info';
-
-      const titleRow = document.createElement('div');
-      titleRow.className = 'session-item-title-row';
-
-      if (indicator.taskState) {
-        const taskBadge = document.createElement('span');
-        taskBadge.className = `session-task-indicator task-state-${indicator.taskState.key}`;
-        taskBadge.setAttribute('role', 'img');
-        taskBadge.setAttribute('aria-label', indicator.taskTooltip);
-        taskBadge.title = indicator.taskTooltip;
-        taskBadge.dataset.taskState = indicator.taskState.key;
-        taskBadge.dataset.taskStatus = indicator.taskState.status;
-        taskBadge.appendChild(createTaskStateGlyphSvg(indicator.taskState.key));
-        titleRow.appendChild(taskBadge);
+      const name = document.createElement('span');
+      name.className = 'session-group-name';
+      name.textContent = `${collapsed ? '▸' : '▾'} ${title}`;
+      const summary = document.createElement('span');
+      summary.className = 'session-group-counts';
+      summary.textContent = `${sessions.length}  ◈ ${review}  ! ${waiting}`;
+      header.append(name, summary);
+      header.addEventListener('click', () => {
+        this.setGroupCollapsed(key, !collapsed);
+        this.renderSessionList();
+      });
+      entry.appendChild(header);
+      if (!collapsed) {
+        const rows = document.createElement('ul');
+        rows.className = 'session-group-rows';
+        for (const session of sessions) rows.appendChild(this.renderSessionRow(session, tr));
+        entry.appendChild(rows);
       }
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'session-item-name';
-      nameEl.textContent = `[${session.index}] ${displaySessionName(session, tr)}`;
-      titleRow.appendChild(nameEl);
-
-      const metaEl = document.createElement('div');
-      metaEl.className = 'session-item-meta';
-      metaEl.textContent = indicator.metaText;
-
-      info.appendChild(titleRow);
-      info.appendChild(metaEl);
-
-      const actions = document.createElement('div');
-      actions.className = 'session-item-actions';
-
-      const renameBtn = document.createElement('button');
-      renameBtn.className = 'session-item-btn';
-      renameBtn.title = tr.renameActionTitle;
-      renameBtn.textContent = '✎';
-      renameBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.openRenameModal(session);
-      });
-
-      const closeBtn = document.createElement('button');
-      closeBtn.className = 'session-item-btn danger';
-      closeBtn.title = tr.closeActionTitle;
-      closeBtn.textContent = '✕';
-      closeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.killSession(session.id);
-      });
-
-      if (!session.alive) {
-        const restartBtn = document.createElement('button');
-        restartBtn.className = 'session-item-btn';
-        restartBtn.title = tr.restartActionTitle;
-        restartBtn.textContent = '↻';
-        restartBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.restartSession(session.id);
-        });
-        actions.appendChild(restartBtn);
-      }
-
-      actions.appendChild(renameBtn);
-      actions.appendChild(closeBtn);
-      li.appendChild(ownerIcon);
-      li.appendChild(info);
-      if (!session.managed) li.appendChild(actions);
-
-      li.addEventListener('click', () => {
-        this.switchSession(session.id);
-        this.closeDrawer();
-      });
-
-      this.el.sessionList.appendChild(li);
+      list.appendChild(entry);
+      if (focusedGroup === key) header.focus({ preventScroll: true });
     }
+  }
+
+  renderSessionRow(session, tr) {
+    const indicator = describeSessionIndicators(session, tr);
+    const li = document.createElement('li');
+    const taskClass = indicator.taskState ? ` task-state-${indicator.taskState.key}` : '';
+    li.className = `session-item${session.id === this.activeSessionId ? ' active' : ''} is-${indicator.owner}${taskClass}`;
+    if (session.id === this.activeSessionId) li.setAttribute('aria-current', 'true');
+    li.dataset.owner = indicator.owner;
+    if (indicator.taskState) {
+      li.dataset.taskState = indicator.taskState.key;
+      li.dataset.taskStatus = indicator.taskState.status;
+    }
+    li.title = indicator.rowTooltip;
+
+    const ownerIcon = document.createElement('span');
+    ownerIcon.className = `session-owner-icon is-${indicator.owner}`;
+    ownerIcon.setAttribute('role', 'img');
+    ownerIcon.setAttribute('aria-label', indicator.ownerLabel);
+    ownerIcon.title = indicator.ownerLabel;
+    ownerIcon.appendChild(createOwnerIconSvg(indicator.owner));
+
+    const info = document.createElement('div');
+    info.className = 'session-item-info';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'session-item-title-row';
+
+    if (indicator.taskState) {
+      const taskBadge = document.createElement('span');
+      taskBadge.className = `session-task-indicator task-state-${indicator.taskState.key}`;
+      taskBadge.setAttribute('role', 'img');
+      taskBadge.setAttribute('aria-label', indicator.taskTooltip);
+      taskBadge.title = indicator.taskTooltip;
+      taskBadge.dataset.taskState = indicator.taskState.key;
+      taskBadge.dataset.taskStatus = indicator.taskState.status;
+      taskBadge.appendChild(createTaskStateGlyphSvg(indicator.taskState.key));
+      titleRow.appendChild(taskBadge);
+    }
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'session-item-name';
+    nameEl.textContent = `[${session.index}] ${displaySessionName(session, tr)}`;
+    titleRow.appendChild(nameEl);
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'session-item-meta';
+    metaEl.textContent = indicator.metaText;
+
+    info.appendChild(titleRow);
+    info.appendChild(metaEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'session-item-actions';
+
+    const renameBtn = document.createElement('button');
+    renameBtn.className = 'session-item-btn';
+    renameBtn.title = tr.renameActionTitle;
+    renameBtn.textContent = '✎';
+    renameBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openRenameModal(session);
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'session-item-btn danger';
+    closeBtn.title = tr.closeActionTitle;
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.killSession(session.id);
+    });
+
+    if (!session.alive) {
+      const restartBtn = document.createElement('button');
+      restartBtn.className = 'session-item-btn';
+      restartBtn.title = tr.restartActionTitle;
+      restartBtn.textContent = '↻';
+      restartBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.restartSession(session.id);
+      });
+      actions.appendChild(restartBtn);
+    }
+
+    actions.appendChild(renameBtn);
+    actions.appendChild(closeBtn);
+    li.appendChild(ownerIcon);
+    li.appendChild(info);
+    if (!session.managed) li.appendChild(actions);
+
+    li.addEventListener('click', () => {
+      this.switchSession(session.id);
+      this.closeDrawer();
+    });
+
+    return li;
   }
 
   renderExtraKeys() {
@@ -2738,9 +2801,10 @@ class ZTermApp {
       case 'sessionNumber': {
         const index = Number(binding.at(-1)) || 10;
         const session = this.sessions.find((s) => s.index === index);
-        if (session && session.id !== this.activeSessionId) {
+        if (session) {
+          const changed = session.id !== this.activeSessionId;
           this.switchSession(session.id);
-          this.showToast(session.name);
+          if (changed) this.showToast(session.name);
         }
         break;
       }

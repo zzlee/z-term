@@ -712,6 +712,7 @@ mod tests {
             pid: None,
             process_title: "bash".into(),
             managed: false,
+            dispatcher: None,
             review_pending: false,
             review: None,
             client_count: 1,

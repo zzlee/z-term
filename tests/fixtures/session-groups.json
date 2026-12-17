@@ -1,0 +1,9 @@
+[
+  {"id":"resumed","index":6,"name":"Resumed in another PTY","managed":true,"dispatcher":{"agent":"codex","sessionId":"conversation-1"}},
+  {"id":"legacy","index":2,"name":"[等待操作] Legacy","managed":true},
+  {"id":"review","index":1,"name":"[待複核] First task","managed":true,"dispatcher":{"agent":"codex","sessionId":"conversation-1","label":"First dispatch"}},
+  {"id":"personal","index":4,"name":"[待複核] Personal"},
+  {"id":"different","index":3,"name":"[等待操作] New conversation in same PTY","managed":true,"dispatcher":{"agent":"codex","sessionId":"conversation-2"}},
+  {"id":"reviewed","index":5,"name":"[待複核] Reviewed","managed":true,"dispatcher":{"agent":"codex","sessionId":"conversation-1","label":"Latest label"},"review":{"id":"decision","result":"accepted"}},
+  {"id":"other-agent","index":7,"name":"Other agent","managed":true,"dispatcher":{"agent":"agy","sessionId":"conversation-1"}}
+]

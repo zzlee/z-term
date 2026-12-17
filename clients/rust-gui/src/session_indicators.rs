@@ -369,6 +369,7 @@ mod tests {
             index: 1,
             name: name.to_string(),
             managed,
+            dispatcher: None,
             review_pending: false,
             review: None,
             shell: "bash".to_string(),

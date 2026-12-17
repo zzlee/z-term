@@ -1,5 +1,6 @@
 use eframe::egui::{Key, Modifiers};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -354,6 +355,7 @@ pub struct GuiConfig {
     pub mouse_mode: bool,
     pub sidebar_open: bool,
     pub sidebar_pinned: bool,
+    pub collapsed_groups: BTreeMap<String, bool>,
     pub minimal_bar: bool,
     pub extra_keys_layout: ExtraKeysLayout,
     pub last_extra_keys_layout: ExtraKeysLayout,
@@ -378,6 +380,7 @@ impl Default for GuiConfig {
             mouse_mode: true,
             sidebar_open: true,
             sidebar_pinned: true,
+            collapsed_groups: BTreeMap::new(),
             minimal_bar: false,
             extra_keys_layout: ExtraKeysLayout::Hidden,
             last_extra_keys_layout: ExtraKeysLayout::Default,

@@ -10,6 +10,7 @@ use crate::input::{encode_alt_text, encode_key, encode_paste};
 use crate::network::{BackendClient, BackendEvent, ReviewSubmitError};
 use crate::protocol::{ReviewBody, ReviewResult, SessionInfo};
 use crate::renderer::{render_terminal, ContextAction, RendererState};
+use crate::session_groups::{group_key, group_sessions, is_collapsed};
 use crate::session_indicators::{
     display_session_name, format_session_meta, format_session_tooltip, paint_owner_icon,
     paint_task_state_glyph, session_task_state, SessionOwner, TaskState,
@@ -372,6 +373,16 @@ impl ZTermGuiApp {
     }
 
     fn switch_session(&mut self, ctx: &Context, session_id: String) {
+        if let Some(group) = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .and_then(group_key)
+        {
+            if is_collapsed(&self.config.collapsed_groups, &group) {
+                self.set_group_collapsed(group, false);
+            }
+        }
         if self.active_session_id.as_deref() == Some(session_id.as_str()) {
             return;
         }
@@ -408,6 +419,11 @@ impl ZTermGuiApp {
         if self.search_open {
             self.run_search(false);
         }
+    }
+
+    fn set_group_collapsed(&mut self, group: String, collapsed: bool) {
+        self.config.collapsed_groups.insert(group, collapsed);
+        let _ = self.config.save();
     }
 
     fn cycle_session(&mut self, ctx: &Context, delta: isize) {
@@ -906,6 +922,10 @@ impl ZTermGuiApp {
                     if let Some(num) = key_digit(*key) {
                         self.switch_session_number(ctx, num);
                         consumed_indices.push(idx);
+                        // On X11, Alt+digit can also emit the digit as a text event.
+                        if matches!(events.get(idx + 1), Some(Event::Text(text)) if text == key.name()) {
+                            consumed_indices.push(idx + 1);
+                        }
                         continue;
                     }
                 }
@@ -1696,13 +1716,14 @@ impl ZTermGuiApp {
             collapse_if_auto = true;
         }
 
+        let mut group_toggle = None;
         egui::ScrollArea::vertical()
             .id_salt("session_list_scroll")
             .max_height((footer.available_height() - 4.0).max(0.0))
             .auto_shrink([false, false])
             .min_scrolled_height(0.0)
             .show(ui, |ui| {
-                for s in &self.sessions {
+                let mut draw_row = |ui: &mut egui::Ui, s: &SessionInfo| {
                     let is_active = self.active_session_id.as_deref() == Some(s.id.as_str());
                     let card_fill = if is_active {
                         p.ui_surface_elevated
@@ -1797,9 +1818,69 @@ impl ZTermGuiApp {
                             });
                     });
                     ui.add_space(3.0);
+                };
+                let (personal, groups) = group_sessions(&self.sessions);
+                for session in personal {
+                    draw_row(ui, session);
+                }
+                for group in groups {
+                    let collapsed = is_collapsed(&self.config.collapsed_groups, &group.key);
+                    let title = group.title(tr.ungrouped_sessions);
+                    let conversation = group.dispatcher.map_or("", |d| d.session_id.as_str());
+                    let tooltip = format!(
+                        "{title}\n{conversation}\n{} {} · {} {} · {} {}",
+                        tr.group_total,
+                        group.sessions.len(),
+                        tr.task_review,
+                        group.review,
+                        tr.task_waiting,
+                        group.waiting
+                    );
+                    let header = ui
+                        .push_id(&group.key, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let counts = format!(
+                                        "{}  ◈ {}  ! {}",
+                                        group.sessions.len(),
+                                        group.review,
+                                        group.waiting,
+                                    );
+                                    ui.label(RichText::new(counts).size(11.0).color(p.ui_muted))
+                                        .on_hover_text(&tooltip);
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let marker = if collapsed { "▸" } else { "▾" };
+                                        let button = egui::Button::new(
+                                            RichText::new(format!("{marker} {title}")).strong(),
+                                        )
+                                        .truncate()
+                                        .min_size(egui::vec2(ui.available_width(), 22.0));
+                                        ui.add(button)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(tooltip)
+                                    })
+                                    .inner
+                                })
+                                .inner
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if header.clicked() {
+                        group_toggle = Some((group.key, !collapsed));
+                    }
+                    if !collapsed {
+                        for session in group.sessions {
+                            draw_row(ui, session);
+                        }
+                    }
+                    ui.add_space(3.0);
                 }
             });
 
+        if let Some((group, collapsed)) = group_toggle {
+            self.set_group_collapsed(group, collapsed);
+        }
         if let Some(id) = switch_to {
             self.switch_session(ctx, id);
             collapse_if_auto = true;
@@ -2485,6 +2566,9 @@ impl ZTermGuiApp {
             let theme_changed = self.settings_draft.theme != self.config.theme;
             let font_changed = self.settings_draft.font_family != self.config.font_family;
             let prev_pinned = self.config.sidebar_pinned;
+            self.settings_draft
+                .collapsed_groups
+                .clone_from(&self.config.collapsed_groups);
             self.config = self.settings_draft.clone();
             if self.config.sidebar_pinned != prev_pinned {
                 if self.config.sidebar_pinned {

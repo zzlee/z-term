@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { DaemonClient } from './daemon-client.js';
+import { dispatcherSchema } from './dispatcher.js';
 import { listReviewDecisions } from './reviews.js';
 
 const daemon = new DaemonClient({ autoSpawn: false, subscribe: false });
@@ -21,6 +22,9 @@ function register(name, description, inputSchema, request) {
         throw new Error('This z-termd daemon needs an upgrade and restart before it can manage z-tasks sessions');
       }
       const { op, ...options } = request(input);
+      if (op === 'create' && options.params.dispatcher && capability.sessionDispatcher !== 1) {
+        throw new Error('This z-termd daemon needs an upgrade and restart before it can accept dispatcher metadata');
+      }
       const { id, ok, ...result } = await daemon.request({ ...options, op: `managed.${op}` });
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
     } catch (err) {
@@ -52,6 +56,7 @@ register('create_session', 'Start an interactive shell or launch an executable w
   cwd: z.string().min(1).max(4096),
   name: title.optional(),
   taskId: z.string().min(1).max(128).optional(),
+  dispatcher: dispatcherSchema.optional().describe('Dispatching conversation. Explicitly pass the manager’s CODEX_THREAD_ID (codex) or ANTIGRAVITY_CONVERSATION_ID (agy) as sessionId when available.'),
   command: z.string().min(1).max(4096).optional().describe('Executable name or path. Omit to open the default shell.'),
   args: z.array(z.string().max(32768)).max(64).optional(),
   cols: cols.optional(),

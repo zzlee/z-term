@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import WebSocket from 'ws';
 import { startDaemon } from '../daemon.js';
 import { createAppServer } from '../server.js';
+import { DaemonClient } from '../src/daemon-client.js';
 import { buildPtyEnv } from '../src/pty-env.js';
 
 function waitForMessage(ws, predicate, timeoutMs = 5000) {
@@ -109,6 +112,7 @@ test('GUI input and resize coexist with MCP tools and personal sessions', { time
   const connect = () => connectMcp(tmpDir, socketPath);
   let mcp;
   let ws;
+  let events;
   let personalWs;
   const tool = (name, args = {}) => mcp.callTool({ name, arguments: args });
   const call = async (name, args) => {
@@ -125,6 +129,7 @@ test('GUI input and resize coexist with MCP tools and personal sessions', { time
     mcp = await connect();
     const { session: personal } = await (await rest('', 'POST', { name: 'Personal', failsafe: true, managed: true })).json();
     assert.equal(personal.managed, false);
+    assert.equal(Object.hasOwn(personal, 'dispatcher'), false);
     assert.equal((await call('list_sessions')).sessions.length, 0);
     assert.equal((await tool('read_session', { sessionId: personal.id })).isError, true);
     assert.equal((await tool('send_input', { sessionId: personal.id, requestId: 'bad', text: 'exit', submit: true })).isError, true);
@@ -141,17 +146,36 @@ test('GUI input and resize coexist with MCP tools and personal sessions', { time
       cwd: tmpDir,
       name: 'Task 1',
       taskId: 'ZT-1',
+      dispatcher: { agent: 'codex', sessionId: 'Thread-1', label: 'UI work' },
       command: '/bin/sh',
       args: ['-c', 'stty -echo; printf "agent ready\\n"; while IFS= read -r line; do stty size; printf "[%s]\\n" "$line"; done'],
     };
-    const { session } = await call('create_session', options);
+    events = new WebSocket(`${srv.wsBaseUrl}/ws/events`);
+    await waitForMessage(events, (msg) => msg.type === 'sessions');
+    const published = waitForMessage(events, (msg) => msg.sessions?.some((s) => s.requestId === 'create-1'));
+    const { session } = await call('create_session', {
+      ...options, dispatcher: { label: ' UI work ', sessionId: ' Thread-1 ', agent: 'codex' },
+    });
     assert.equal(session.managed, true);
     assert.equal(session.taskId, 'ZT-1');
-    assert.equal((await call('create_session', options)).session.id, session.id);
+    assert.deepEqual(session.dispatcher, options.dispatcher);
+    assert.deepEqual((await published).sessions.find((s) => s.id === session.id).dispatcher, options.dispatcher);
+    assert.deepEqual((await call('list_sessions')).sessions[0].dispatcher, options.dispatcher);
+    const retry = await call('create_session', options);
+    assert.equal(retry.session.id, session.id);
+    assert.equal(retry.reused, true);
+    for (const dispatcher of [
+      undefined, { ...options.dispatcher, agent: 'agy' },
+      { ...options.dispatcher, sessionId: 'Thread-2' }, { ...options.dispatcher, label: 'Other' },
+    ]) {
+      const conflict = await tool('create_session', { ...options, dispatcher });
+      assert.equal(conflict.isError, true);
+      assert.match(conflict.content[0].text, /different session options/);
+    }
     assert.equal((await tool('create_session', { ...options, name: 'Different' })).isError, true);
     assert.equal((await tool('create_session', { ...options, requestId: 'bad-cwd', cwd: path.join(tmpDir, 'missing') })).isError, true);
     const listed = (await (await rest()).json()).sessions;
-    assert.equal(listed.find((entry) => entry.id === session.id).managed, true);
+    assert.deepEqual(listed.find((entry) => entry.id === session.id).dispatcher, options.dispatcher);
     assert.equal((await rest(`/${session.id}`, 'PATCH', { name: 'Forbidden' })).status, 403);
     assert.equal((await rest(`/${session.id}/restart`, 'POST')).status, 403);
     assert.equal((await rest(`/${session.id}`, 'DELETE')).status, 403);
@@ -171,6 +195,7 @@ test('GUI input and resize coexist with MCP tools and personal sessions', { time
     await output;
     await mcp.close();
     mcp = await connect();
+    assert.equal((await call('create_session', options)).session.id, session.id);
     assert.equal((await call('send_input', args)).reused, true);
     assert.equal((await tool('send_input', { ...args, text: 'different' })).isError, true);
     const rendered = await call('read_session', { sessionId: session.id });
@@ -188,7 +213,7 @@ test('GUI input and resize coexist with MCP tools and personal sessions', { time
 
     const rename = waitForMessage(ws, (msg) => msg.type === 'meta' && msg.session.name === 'Renamed');
     await call('rename_session', { sessionId: session.id, name: 'Renamed' });
-    await rename;
+    assert.deepEqual((await rename).session.dispatcher, options.dispatcher);
     const resize = waitForMessage(ws, (msg) => msg.type === 'meta' && msg.session.cols === 100);
     await call('resize_session', { sessionId: session.id, cols: 100, rows: 30 });
     await resize;
@@ -199,18 +224,98 @@ test('GUI input and resize coexist with MCP tools and personal sessions', { time
     assert.equal(finished.session.exitCode, 0);
     assert.match(finished.text, /managed-output/);
     assert.equal((await tool('send_input', { ...args, requestId: 'after-exit' })).isError, true);
-    assert.equal((await call('restart_session', { sessionId: session.id })).session.alive, true);
+    const restarted = (await call('restart_session', { sessionId: session.id })).session;
+    assert.equal(restarted.alive, true);
+    assert.equal(restarted.id, session.id);
+    assert.deepEqual(restarted.dispatcher, options.dispatcher);
+    assert.equal((await call('create_session', options)).session.id, session.id);
     const viewerClosed = new Promise((resolve) => ws.once('close', resolve));
     await call('close_session', { sessionId: session.id });
     assert.equal(await viewerClosed, 1000);
     assert.equal((await call('list_sessions')).sessions.length, 0);
   } finally {
     personalWs?.terminate();
+    events?.terminate();
     ws?.terminate();
     await mcp?.close();
     await srv.closeAll();
     await daemon.closeDaemon();
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('both MCP and daemon validate dispatcher metadata and accept omitted metadata', { timeout: 10000 }, async () => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'zterm-dispatcher-test-'));
+  const socketPath = path.join(cwd, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: cwd });
+  const direct = new DaemonClient({ socketPath, autoSpawn: false, subscribe: false });
+  let mcp;
+  try {
+    mcp = await connectMcp(cwd, socketPath);
+    await direct.ensureConnected();
+    const create = (params) => mcp.callTool({ name: 'create_session', arguments: params });
+    const options = { cwd, requestId: 'legacy-create', command: '/bin/true' };
+    for (const dispatcher of [
+      null, [], { agent: 'other', sessionId: '123' }, { agent: 'codex', sessionId: ' ' },
+      { agent: 'agy', sessionId: 'has space' }, { agent: 'agy', sessionId: 'x'.repeat(129) },
+      { agent: 'codex', sessionId: 'valid', label: 'line\nbreak' },
+      { agent: 'codex', sessionId: 'valid', label: 'x'.repeat(81) },
+      { agent: 'codex', sessionId: 'valid', pty: 'unexpected' },
+    ]) {
+      assert.equal((await create({ ...options, dispatcher })).isError, true);
+      await assert.rejects(direct.request({
+        op: 'managed.create', params: { ...options, dispatcher },
+      }), /Invalid dispatcher/);
+    }
+    assert.deepEqual((await direct.request({ op: 'list' })).sessions, []);
+    const legacy = (await create(options)).structuredContent.session;
+    assert.equal(Object.hasOwn(legacy, 'dispatcher'), false);
+    const dispatcher = { agent: 'agy', sessionId: 'Native-2' };
+    const fresh = await direct.request({ op: 'managed.create', params: {
+      ...options, requestId: 'agy-create', dispatcher: { ...dispatcher, sessionId: ' Native-2 ' },
+    } });
+    assert.deepEqual(fresh.session.dispatcher, dispatcher);
+    const retry = await direct.request({ op: 'managed.create', params: {
+      ...options, requestId: 'agy-create', dispatcher,
+    } });
+    assert.equal(retry.reused, true);
+    assert.equal(retry.session.id, fresh.session.id);
+  } finally {
+    direct.close();
+    await mcp?.close();
+    await daemon.closeDaemon();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('MCP refuses dispatcher metadata before sending create to a legacy daemon', { timeout: 10000 }, async () => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'zterm-dispatcher-legacy-'));
+  const socketPath = path.join(cwd, 'daemon.sock');
+  const creates = [];
+  const daemon = net.createServer((socket) => {
+    createInterface({ input: socket }).on('line', (line) => {
+      const { id, op, params } = JSON.parse(line);
+      const result = op === 'ping' ? { managedSessions: 1 } : { session: { id: 'legacy' } };
+      if (op === 'managed.create') creates.push(params);
+      socket.write(JSON.stringify({ id, ok: true, ...result }) + '\n');
+    });
+  });
+  await new Promise((resolve) => daemon.listen(socketPath, resolve));
+  let mcp;
+  try {
+    mcp = await connectMcp(cwd, socketPath);
+    const create = (args) => mcp.callTool({ name: 'create_session', arguments: args });
+    const options = { cwd, requestId: 'legacy' };
+    const rejected = await create({ ...options, dispatcher: { agent: 'codex', sessionId: 'source' } });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, /upgrade and restart.*dispatcher/);
+    assert.deepEqual(creates, []);
+    assert.equal((await create(options)).structuredContent.session.id, 'legacy');
+    assert.deepEqual(creates, [options]);
+  } finally {
+    await mcp?.close();
+    await new Promise((resolve) => daemon.close(resolve));
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 

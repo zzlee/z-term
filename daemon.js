@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
+import { dispatcherSchema } from './src/dispatcher.js';
 import { buildPtyEnv } from './src/pty-env.js';
 import { decideReview, isPendingReview } from './src/reviews.js';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
@@ -29,6 +30,10 @@ function clampDimension(value, min, max, fallback) {
   const num = Number.parseInt(value, 10);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
+}
+
+function managedCreateOptions({ name, cols = 80, rows = 24, cwd, command, args, taskId, dispatcher }) {
+  return JSON.stringify({ name, cols, rows, cwd, command, args, taskId, dispatcher });
 }
 
 /**
@@ -68,6 +73,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       managed: session.managed,
       taskId: session.taskId,
       requestId: session.requestId,
+      ...(session.dispatcher && { dispatcher: session.dispatcher }),
       ...(session.managed && { reviewPending: isPendingReview(session), review: session.review ?? null }),
       shell: session.shell,
       failsafe: session.failsafe,
@@ -234,7 +240,8 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     return ptyProcess;
   }
 
-  function createSession({ name, cols = 80, rows = 24, cwd, failsafe = false, command, args, taskId, requestId } = {}, managed = false) {
+  function createSession(params, managed = false) {
+    const { name, cols = 80, rows = 24, cwd, failsafe = false, command, args, taskId, requestId, dispatcher } = params;
     const index = nextIndex++;
     const id = `d${index}-${managed ? randomUUID() : Math.random().toString(36).slice(2, 7)}`;
     const shell = (managed && command) || (failsafe ? resolveFailsafeShell() : resolveDefaultShell());
@@ -254,8 +261,9 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       managed,
       taskId: managed ? taskId : undefined,
       requestId: managed ? requestId : undefined,
+      dispatcher: managed ? dispatcher : undefined,
       args: managed && command ? (args ?? []) : undefined,
-      createParams: managed ? JSON.stringify({ name, cols, rows, cwd, command, args, taskId }) : undefined,
+      createParams: managed ? managedCreateOptions(params) : undefined,
       inputHistory: managed ? new Map() : undefined,
       shell,
       failsafe: Boolean(failsafe),
@@ -332,7 +340,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
 
     switch (op) {
       case 'ping':
-        return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1 });
+        return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1, sessionDispatcher: 1 });
 
       case 'subscribe':
         subscribers.add(socket);
@@ -367,10 +375,16 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
           const params = msg.params || {};
           if (managed) {
             if (!params.requestId || !params.cwd) throw new Error('requestId and cwd are required');
+            if (params.dispatcher !== undefined) {
+              const parsed = dispatcherSchema.safeParse(params.dispatcher);
+              if (!parsed.success) {
+                return reply({ ok: false, error: 'Invalid dispatcher: expected agent, conversation sessionId and optional label' });
+              }
+              params.dispatcher = parsed.data;
+            }
             const existing = Array.from(sessions.values()).find((entry) => entry.requestId === params.requestId);
             if (existing) {
-              const { name, cols = 80, rows = 24, cwd, command, args, taskId } = params;
-              if (existing.createParams !== JSON.stringify({ name, cols, rows, cwd, command, args, taskId })) {
+              if (existing.createParams !== managedCreateOptions(params)) {
                 return reply({ ok: false, error: 'requestId was already used with different session options' });
               }
               return reply({ ok: true, session: serializeSession(existing), reused: true });

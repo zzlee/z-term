@@ -8,6 +8,7 @@ pub mod input;
 pub mod network;
 pub mod protocol;
 pub mod renderer;
+mod session_groups;
 pub mod session_indicators;
 pub mod terminal;
 pub mod themes;

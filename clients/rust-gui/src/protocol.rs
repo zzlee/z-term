@@ -10,6 +10,8 @@ pub struct SessionInfo {
     #[serde(default)]
     pub managed: bool,
     #[serde(default)]
+    pub dispatcher: Option<Dispatcher>,
+    #[serde(default)]
     pub review_pending: bool,
     #[serde(default)]
     pub review: Option<ReviewDecision>,
@@ -43,6 +45,15 @@ pub struct SessionInfo {
     pub process_title: String,
     #[serde(default)]
     pub client_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Dispatcher {
+    pub agent: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 impl SessionInfo {
