@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import pty from 'node-pty';
+import { claimDaemonSocket } from './src/daemon-socket.js';
 import { dispatcherSchema } from './src/dispatcher.js';
 import { buildPtyEnv } from './src/pty-env.js';
 import { decideReview, isPendingReview } from './src/reviews.js';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
+import { HISTORY_VERSION, listSessionHistory, openSessionHistory, sessionHistoryEvent } from './src/session-history.js';
 import { ScrollbackBuffer } from './src/scrollback.js';
 import { TerminalSnapshot } from './src/terminal-snapshot.js';
 
@@ -39,21 +41,49 @@ function managedCreateOptions({ name, cols = 80, rows = 24, cwd, command, args, 
 /**
  * Start the z-termd PTY persistence daemon listening on a Unix domain socket.
  */
-export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } = {}) {
+export async function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } = {}) {
   const resolvedDefaultCwd = defaultCwd || process.env.ZTERM_CWD || process.env.HOME || os.homedir() || process.cwd();
   mkdirSync(path.dirname(socketPath), { recursive: true });
-  if (existsSync(socketPath)) {
-    try {
-      unlinkSync(socketPath);
-    } catch {
-      // Ignore stale socket removal errors
-    }
-  }
+  socketPath = path.join(realpathSync(path.dirname(socketPath)), path.basename(socketPath));
+  const releaseSocket = await claimDaemonSocket(socketPath);
+  const instanceId = randomUUID();
 
   const sessions = new Map();
   const connections = new Set();
   const subscribers = new Set();
+  const pendingHistory = [];
+  let appendHistory;
   let nextIndex = 1;
+
+  function persistHistory(events = []) {
+    try {
+      appendHistory(pendingHistory.concat(events));
+      pendingHistory.length = 0;
+    } catch (err) {
+      console.error('[session history] Failed to persist events:', err.message);
+      throw Object.assign(new Error('Unable to save managed session history'), { code: 'SESSION_HISTORY_STORAGE' });
+    }
+  }
+
+  function recordWorkerEnd(session, details) {
+    pendingHistory.push(sessionHistoryEvent('ended', instanceId, session, details));
+    try {
+      persistHistory();
+    } catch {
+      // Retry before the next history query or mutation, or during shutdown.
+    }
+  }
+
+  function stopSessionPty(session) {
+    const ptyProcess = session.pty;
+    session.pty = null;
+    session.alive = false;
+    try {
+      ptyProcess?.kill();
+    } catch {
+      // The process may already have exited.
+    }
+  }
 
   function serializeSession(session) {
     let processTitle = session.shell.split('/').pop() || 'sh';
@@ -218,6 +248,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       session.alive = false;
       session.exitCode = code;
       session.signal = sig;
+      if (session.managed) recordWorkerEnd(session, { reason: 'worker_exit', exitCode: code, signal: sig || null });
       const restartHint = session.managed ? '' : ' - press Enter or click Restart';
       const exitMsg = `\r\n\x1b[90m[Process completed (code ${session.exitCode})${restartHint}]\x1b[0m\r\n`;
       recordOutput(session, exitMsg);
@@ -291,7 +322,9 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
 
     try {
       spawnSessionPty(session);
+      if (managed) persistHistory([sessionHistoryEvent('created', instanceId, session)]);
     } catch (err) {
+      stopSessionPty(session);
       session.snapshot.dispose();
       throw err;
     }
@@ -340,7 +373,8 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
 
     switch (op) {
       case 'ping':
-        return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1, sessionDispatcher: 1 });
+        return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1, sessionDispatcher: 1,
+          sessionHistory: HISTORY_VERSION, instanceId });
 
       case 'subscribe':
         subscribers.add(socket);
@@ -368,13 +402,28 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       }
 
       case 'list':
-        return reply({ ok: true, sessions: listSessions().filter((entry) => !managed || entry.managed) });
+        return reply({ ok: true, instanceId, sessions: listSessions().filter((entry) => !managed || entry.managed) });
+
+      case 'history':
+        if (!managed) return reply({ ok: false, error: 'History requires the managed operation' });
+        try {
+          persistHistory();
+          return reply({ ok: true, schemaVersion: HISTORY_VERSION, daemonStatus: 'online', instanceId,
+            ...listSessionHistory(socketPath, msg, instanceId) });
+        } catch (err) {
+          return reply({ ok: false, code: err.code, error: err.message });
+        }
 
       case 'create': {
         try {
           const params = msg.params || {};
           if (managed) {
-            if (!params.requestId || !params.cwd) throw new Error('requestId and cwd are required');
+            if (typeof params.requestId !== 'string' || !params.requestId || params.requestId.length > 128 || !params.cwd) {
+              throw new Error('requestId and cwd are required');
+            }
+            if (params.taskId != null && (typeof params.taskId !== 'string' || !params.taskId || params.taskId.length > 128)) {
+              throw new Error('Invalid taskId');
+            }
             if (params.dispatcher !== undefined) {
               const parsed = dispatcherSchema.safeParse(params.dispatcher);
               if (!parsed.success) {
@@ -393,7 +442,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
           const session = createSession(params, managed);
           return reply({ ok: true, session });
         } catch (err) {
-          return reply({ ok: false, error: err.message || 'Failed to spawn PTY session' });
+          return reply({ ok: false, code: err.code, error: err.message || 'Failed to spawn PTY session' });
         }
       }
 
@@ -498,6 +547,13 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         if (!session) return reply({ ok: false, error: 'Session not found' });
         const trimmed = typeof msg.name === 'string' ? msg.name.trim().slice(0, 48) : '';
         if (trimmed) {
+          if (managed && trimmed !== session.name) {
+            try {
+              persistHistory([sessionHistoryEvent('renamed', instanceId, { ...session, name: trimmed })]);
+            } catch (err) {
+              return reply({ ok: false, code: err.code, error: err.message });
+            }
+          }
           session.name = trimmed;
           const serialized = serializeSession(session);
           broadcastEvent({ event: 'meta', sessionId: session.id, session: serialized });
@@ -562,16 +618,16 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       case 'restart': {
         const session = sessions.get(msg.sessionId);
         if (!session) return reply({ ok: false, error: 'Session not found' });
-        flushSessionOutput(session);
-        if (session.pty) {
-          const oldPty = session.pty;
-          session.pty = null;
+        if (managed) {
           try {
-            oldPty.kill();
-          } catch {
-            // Already exited
+            persistHistory();
+          } catch (err) {
+            return reply({ ok: false, code: err.code, error: err.message });
           }
         }
+        const wasAlive = session.alive;
+        flushSessionOutput(session);
+        stopSessionPty(session);
         const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
         recordOutput(session, notice);
         broadcastEvent({
@@ -582,10 +638,12 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         });
         try {
           spawnSessionPty(session);
+          if (managed) persistHistory([sessionHistoryEvent('restarted', instanceId, session)]);
         } catch (err) {
-          session.alive = false;
+          stopSessionPty(session);
+          if (managed && wasAlive) recordWorkerEnd(session, { reason: 'restart_failed' });
           broadcastSessionsChanged();
-          return reply({ ok: false, error: err.message });
+          return reply({ ok: false, code: err.code, error: err.message });
         }
         const serialized = serializeSession(session);
         broadcastEvent({ event: 'meta', sessionId: session.id, session: serialized });
@@ -596,6 +654,13 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       case 'kill': {
         const session = sessions.get(msg.sessionId);
         if (!session) return reply({ ok: false, error: 'Session not found' });
+        if (managed) {
+          try {
+            persistHistory([sessionHistoryEvent('ended', instanceId, session, { reason: 'manual_close' })]);
+          } catch (err) {
+            return reply({ ok: false, code: err.code, error: err.message });
+          }
+        }
         if (session.outputFlushTimer) {
           clearTimeout(session.outputFlushTimer);
           session.outputFlushTimer = null;
@@ -603,17 +668,8 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
         session.pendingOutput = '';
         session.snapshot?.dispose();
         session.snapshot = null;
-        const oldPty = session.pty;
-        session.pty = null;
-        session.alive = false;
+        stopSessionPty(session);
         sessions.delete(msg.sessionId);
-        if (oldPty) {
-          try {
-            oldPty.kill();
-          } catch {
-            // Already exited
-          }
-        }
         broadcastSessionsChanged();
         return reply({ ok: true });
       }
@@ -653,8 +709,25 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     });
   });
 
-  const closeDaemon = () => {
+  let shutdownPromise;
+  const closeDaemon = () => shutdownPromise ??= close();
+
+  async function close() {
     clearInterval(processPollInterval);
+    let historyError;
+    if (appendHistory) {
+      const endings = [];
+      for (const session of sessions.values()) {
+        if (session.managed && session.alive) {
+          endings.push(sessionHistoryEvent('ended', instanceId, session, { reason: 'daemon_shutdown' }));
+        }
+      }
+      try {
+        persistHistory(endings);
+      } catch (err) {
+        historyError = err;
+      }
+    }
     for (const session of sessions.values()) {
       if (session.outputFlushTimer) {
         clearTimeout(session.outputFlushTimer);
@@ -663,13 +736,7 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
       session.pendingOutput = '';
       session.snapshot?.dispose();
       session.snapshot = null;
-      if (session.pty) {
-        try {
-          session.pty.kill();
-        } catch {
-          // Ignore
-        }
-      }
+      stopSessionPty(session);
     }
     sessions.clear();
     for (const sock of connections) {
@@ -677,36 +744,39 @@ export function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } 
     }
     connections.clear();
     subscribers.clear();
-    return new Promise((resolve) => {
-      server.close(() => {
-        if (existsSync(socketPath)) {
-          try {
-            unlinkSync(socketPath);
-          } catch {
-            // Ignore
-          }
-        }
-        resolve();
-      });
-    });
-  };
+    try {
+      await new Promise((resolve) => server.close(resolve));
+    } finally {
+      await releaseSocket();
+    }
+    if (historyError) throw historyError;
+  }
 
-  const ready = new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(socketPath, () => {
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      // Bind locally with owner-only permissions before another account can connect.
+      const previousMask = process.umask(0o177);
       try {
-        chmodSync(socketPath, 0o600);
-      } catch (err) {
-        server.close();
-        reject(err);
-        return;
+        server.listen({ path: socketPath, exclusive: true }, () => {
+          server.off('error', reject);
+          try {
+            chmodSync(socketPath, 0o600);
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
+      } finally {
+        process.umask(previousMask);
       }
-      server.off('error', reject);
-      resolve({ server, socketPath, closeDaemon });
     });
-  });
-
-  return ready;
+    appendHistory = openSessionHistory(socketPath, instanceId);
+    return { server, socketPath, closeDaemon };
+  } catch (err) {
+    await closeDaemon();
+    throw err;
+  }
 }
 
 function isMainModule() {
@@ -724,8 +794,13 @@ if (isMainModule()) {
     .then(({ closeDaemon }) => {
       console.log(`z-termd listening on ${socketPath}`);
       const shutdown = async () => {
-        await closeDaemon();
-        process.exit(0);
+        try {
+          await closeDaemon();
+          process.exit(0);
+        } catch (err) {
+          console.error('Failed to finish z-termd shutdown:', err.message);
+          process.exit(1);
+        }
       };
       process.on('SIGINT', shutdown);
       process.on('SIGTERM', shutdown);

@@ -149,10 +149,10 @@ fi
 
 [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/package.json" ] || fail "Extracted archive does not contain package.json."
 
-node_major_ok() {
+node_version_ok() {
   bin="$1"
   [ -n "$bin" ] && [ -x "$bin" ] || return 1
-  "$bin" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' >/dev/null 2>&1
+  "$bin" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 20 || (major === 20 && minor >= 8) ? 0 : 1)' >/dev/null 2>&1
 }
 
 node_pty_ok() {
@@ -171,7 +171,7 @@ has_build_tools() {
 bootstrap_micromamba_runtime() {
   runtime_dir="$ZTERM_HOME/runtime"
   env_dir="$runtime_dir/envs/zterm"
-  if [ -x "$env_dir/bin/node" ] && [ -x "$env_dir/bin/npm" ] && node_major_ok "$env_dir/bin/node"; then
+  if [ -x "$env_dir/bin/node" ] && [ -x "$env_dir/bin/npm" ] && node_version_ok "$env_dir/bin/node"; then
     return 0
   fi
 
@@ -182,7 +182,7 @@ bootstrap_micromamba_runtime() {
   esac
 
   if ! command -v bzip2 >/dev/null 2>&1; then
-    fail "Node.js >= 20 or bzip2 (for isolated runtime bootstrap) is required."
+    fail "Node.js >= 20.8 or bzip2 (for isolated runtime bootstrap) is required."
   fi
 
   log "Bootstrapping isolated Node.js 24 + build toolchain into $runtime_dir (no sudo)..."
@@ -197,12 +197,12 @@ bootstrap_micromamba_runtime() {
 }
 
 NODE_BIN="${ZTERM_NODE_BIN:-}"
-if ! node_major_ok "$NODE_BIN"; then
-  if node_major_ok "$ZTERM_HOME/runtime/envs/zterm/bin/node"; then
+if ! node_version_ok "$NODE_BIN"; then
+  if node_version_ok "$ZTERM_HOME/runtime/envs/zterm/bin/node"; then
     NODE_BIN="$ZTERM_HOME/runtime/envs/zterm/bin/node"
   else
     sys_node="$(command -v node 2>/dev/null || true)"
-    if node_major_ok "$sys_node"; then
+    if node_version_ok "$sys_node"; then
       NODE_BIN="$sys_node"
     else
       NODE_BIN=""

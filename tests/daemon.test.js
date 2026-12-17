@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -310,6 +312,11 @@ test('MCP refuses dispatcher metadata before sending create to a legacy daemon',
     assert.equal(rejected.isError, true);
     assert.match(rejected.content[0].text, /upgrade and restart.*dispatcher/);
     assert.deepEqual(creates, []);
+    const history = await mcp.callTool({ name: 'list_session_history', arguments: {} });
+    assert.deepEqual(history.structuredContent, {
+      schemaVersion: 1, daemonStatus: 'legacy', instanceId: null, events: [], hasMore: false,
+    });
+    await assert.rejects(startDaemon({ socketPath }), { code: 'EADDRINUSE' });
     assert.equal((await create(options)).structuredContent.session.id, 'legacy');
     assert.deepEqual(creates, [options]);
   } finally {
@@ -317,6 +324,166 @@ test('MCP refuses dispatcher metadata before sending create to a legacy daemon',
     await new Promise((resolve) => daemon.close(resolve));
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test('managed lifecycle history survives real daemon stops and same-socket replacements', { timeout: 15000 }, async (t) => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'zterm-history-'));
+  const socketPath = path.join(cwd, 'daemon.sock');
+  const historyPath = `${socketPath}.history`;
+  const children = [];
+  const mcp = await connectMcp(cwd, socketPath);
+  t.after(async () => {
+    await mcp.close();
+    for (const { child, exited } of children) {
+      child.kill('SIGKILL');
+      await exited;
+    }
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  function launch() {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../daemon.js', import.meta.url))], {
+      env: { ...process.env, ZTERM_DAEMON_SOCK: socketPath, ZTERM_CWD: cwd, TEST_HISTORY_SECRET: 'environment-marker' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const exited = once(child, 'exit');
+    const lines = createInterface({ input: child.stdout });
+    const ready = Promise.race([
+      once(lines, 'line').then(([line]) => assert.match(line, /^z-termd listening/)),
+      exited.then(([code, signal]) => assert.fail(`Daemon exited before ready: ${code ?? signal}`)),
+    ]);
+    ready.catch(() => {});
+    const result = { child, exited, ready };
+    children.push(result);
+    return result;
+  }
+
+  async function call(name, args = {}) {
+    const result = await mcp.callTool({ name, arguments: args });
+    assert.equal(result.isError, undefined, result.content[0]?.text);
+    return result.structuredContent;
+  }
+
+  const history = (filters) => call('list_session_history', filters);
+  const create = async (requestId, extra = {}) => (await call('create_session', {
+    cwd, requestId, taskId: 'task-42', command: '/bin/sh', args: ['-c', 'read input'], ...extra,
+  })).session;
+
+  assert.equal((await history()).daemonStatus, 'offline');
+  const first = launch();
+  await first.ready;
+  const { instanceId: firstId } = await call('list_sessions');
+  assert.match(firstId, /^[0-9a-f-]{36}$/);
+  const duplicate = launch();
+  assert.deepEqual(await duplicate.exited, [1, null]);
+  assert.equal((await history()).instanceId, firstId);
+  assert.equal(readdirSync(historyPath).length, 1);
+
+  const dispatcher = { agent: 'codex', sessionId: 'manager-conversation', label: 'Manager' };
+  const worker = await create('worker-req', {
+    name: 'Original name', dispatcher,
+    args: ['-c', 'printf "%s\\n" command-marker "$TEST_HISTORY_SECRET"; read input; exit 7'],
+  });
+  const shutdownWorker = await create('shutdown-req', { taskId: 'other-task' });
+  const direct = new DaemonClient({ socketPath, autoSpawn: false });
+  t.after(() => direct.close());
+  await direct.ensureConnected();
+  await direct.request({ op: 'create', params: { cwd, failsafe: true } });
+
+  const movedHistory = `${historyPath}.moved`;
+  renameSync(historyPath, movedHistory);
+  try {
+    assert.equal((await mcp.callTool({ name: 'list_session_history', arguments: {} })).isError, true);
+    const rename = await mcp.callTool({
+      name: 'rename_session', arguments: { sessionId: worker.id, name: 'Unsaved name' },
+    });
+    assert.equal(rename.isError, true);
+    assert.equal((await call('list_sessions')).sessions.find(({ id }) => id === worker.id).name, 'Original name');
+  } finally {
+    renameSync(movedHistory, historyPath);
+  }
+  await call('rename_session', { sessionId: worker.id, name: 'Renamed worker' });
+  const exit = new Promise((resolve) => {
+    const check = (sessions) => {
+      if (sessions.find((entry) => entry.id === worker.id)?.alive !== false) return;
+      direct.off('sessions-changed', check);
+      resolve();
+    };
+    direct.on('sessions-changed', check);
+  });
+  await call('send_input', { sessionId: worker.id, requestId: 'input-req', text: 'input-marker', submit: true });
+  await exit;
+  const restarted = await call('restart_session', { sessionId: worker.id });
+  assert.equal(restarted.session.id, worker.id);
+  assert.equal(restarted.session.alive, true);
+  await call('close_session', { sessionId: worker.id });
+
+  const filtered = await history({ taskId: 'task-42', sessionId: worker.id });
+  assert.equal(filtered.instanceId, firstId);
+  assert.equal(filtered.daemonStatus, 'online');
+  assert.deepEqual(filtered.events.map(({ type, reason }) => [type, reason]), [
+    ['ended', 'manual_close'], ['restarted', undefined], ['ended', 'worker_exit'],
+    ['renamed', undefined], ['created', undefined],
+  ]);
+  assert.equal(filtered.events[2].exitCode, 7);
+  assert.equal(filtered.events[2].signal, null);
+  assert.equal(filtered.events[3].name, 'Renamed worker');
+  assert.deepEqual(filtered.events[4], {
+    type: 'created', at: worker.createdAt, instanceId: firstId, sessionId: worker.id,
+    taskId: 'task-42', requestId: 'worker-req', cwd, name: 'Original name', index: worker.index, dispatcher,
+  });
+  assert.deepEqual((await history({ taskId: 'task-42', sessionId: shutdownWorker.id })).events, []);
+  const limited = await history({ taskId: 'task-42', limit: 2 });
+  assert.deepEqual(limited.events, filtered.events.slice(0, 2));
+  assert.equal(limited.hasMore, true);
+  assert.equal((await mcp.callTool({ name: 'list_session_history', arguments: { limit: 201 } })).isError, true);
+
+  direct.close();
+  first.child.kill('SIGTERM');
+  assert.deepEqual(await first.exited, [0, null]);
+  const offline = await history({ sessionId: shutdownWorker.id });
+  assert.equal(offline.daemonStatus, 'offline');
+  assert.equal(offline.instanceId, null);
+  assert.equal(offline.events[0].reason, 'daemon_shutdown');
+  assert.equal(offline.events[0].instanceId, firstId);
+
+  const second = launch();
+  await second.ready;
+  const { instanceId: secondId, sessions } = await call('list_sessions');
+  assert.notEqual(secondId, firstId);
+  assert.deepEqual(sessions, []);
+  assert.equal((await history()).instanceId, secondId);
+  const interrupted = await create('interrupt-req');
+  second.child.kill('SIGKILL');
+  assert.deepEqual(await second.exited, [null, 'SIGKILL']);
+  const beforeReplacement = await history({ sessionId: interrupted.id });
+  assert.equal(beforeReplacement.daemonStatus, 'offline');
+  assert.deepEqual(beforeReplacement.events.map(({ type }) => type), ['created']);
+
+  const contenders = [launch(), launch()];
+  const third = await Promise.any(contenders.map(async (candidate) => {
+    await candidate.ready;
+    return candidate;
+  }));
+  assert.deepEqual(await contenders.find((candidate) => candidate !== third).exited, [1, null]);
+  const { instanceId: thirdId } = await call('list_sessions');
+  assert.notEqual(thirdId, secondId);
+  const replaced = await history({ sessionId: interrupted.id });
+  assert.equal(replaced.instanceId, thirdId);
+  assert.deepEqual(replaced.events.map(({ type, reason, instanceId }) => [type, reason, instanceId]), [
+    ['ended', 'daemon_replaced', secondId], ['created', undefined, secondId],
+  ]);
+  assert.deepEqual((await history({ sessionId: shutdownWorker.id })).events, offline.events);
+  assert.deepEqual((await history({ sessionId: worker.id })).events, filtered.events);
+  assert.equal((await history()).events.length, 9);
+  assert.equal(statSync(historyPath).mode & 0o777, 0o700);
+  for (const file of readdirSync(historyPath)) {
+    const stored = path.join(historyPath, file);
+    assert.equal(statSync(stored).mode & 0o777, 0o600);
+    assert.doesNotMatch(readFileSync(stored, 'utf8'), /command-marker|environment-marker|input-marker|\/bin\/sh/);
+  }
+  third.child.kill('SIGTERM');
+  assert.deepEqual(await third.exited, [0, null]);
 });
 
 test('human review syncs across viewers and survives server, daemon and MCP restarts', { timeout: 20000 }, async () => {

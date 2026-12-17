@@ -4,10 +4,12 @@ import { z } from 'zod';
 import { DaemonClient } from './daemon-client.js';
 import { dispatcherSchema } from './dispatcher.js';
 import { listReviewDecisions } from './reviews.js';
+import { HISTORY_VERSION, HISTORY_MAX_LIMIT, listSessionHistory } from './session-history.js';
 
 const daemon = new DaemonClient({ autoSpawn: false, subscribe: false });
 const server = new McpServer({ name: 'z-term', version: '1.0.0' });
 const sessionId = z.string().min(1).max(128);
+const taskId = z.string().min(1).max(128);
 const requestId = z.string().min(1).max(128);
 const title = z.string().trim().min(1).max(48);
 const cols = z.number().int().min(2).max(500);
@@ -39,9 +41,38 @@ function register(name, description, inputSchema, request) {
 register('list_sessions', 'List sessions controlled by z-tasks, including exited sessions retained for inspection.', {},
   () => ({ op: 'list' }));
 
+server.registerTool('list_session_history', {
+  description: 'Read managed session lifecycle history, newest first, even while z-termd is offline. Optionally filter by taskId or sessionId.',
+  inputSchema: { sessionId: sessionId.optional(), taskId: taskId.optional(), limit: z.number().int().min(1).max(HISTORY_MAX_LIMIT).optional() },
+}, async (filters) => {
+  try {
+    let capability;
+    try {
+      await daemon.ensureConnected();
+      capability = await daemon.request({ op: 'ping' });
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ECONNREFUSED') throw err;
+    }
+    let result;
+    if (capability?.sessionHistory === HISTORY_VERSION) {
+      const { id, ok, ...history } = await daemon.request({ ...filters, op: 'managed.history' });
+      result = history;
+    } else {
+      if (capability?.sessionHistory !== undefined) throw new Error('Unsupported daemon session history version');
+      result = {
+        schemaVersion: HISTORY_VERSION, daemonStatus: capability ? 'legacy' : 'offline', instanceId: null,
+        ...listSessionHistory(daemon.socketPath, filters),
+      };
+    }
+    return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+  } catch (err) {
+    return { content: [{ type: 'text', text: `Unable to read session history: ${err.message}` }], isError: true };
+  }
+});
+
 server.registerTool('list_review_decisions', {
   description: 'Read saved human review decisions, even while z-termd is offline. Reconcile using each decision id. Optionally filter by sessionId or taskId.',
-  inputSchema: { sessionId: sessionId.optional(), taskId: z.string().min(1).max(128).optional() },
+  inputSchema: { sessionId: sessionId.optional(), taskId: taskId.optional() },
 }, (filters) => {
   try {
     const result = { decisions: listReviewDecisions(daemon.socketPath, filters) };
@@ -55,7 +86,7 @@ register('create_session', 'Start an interactive shell or launch an executable w
   requestId,
   cwd: z.string().min(1).max(4096),
   name: title.optional(),
-  taskId: z.string().min(1).max(128).optional(),
+  taskId: taskId.optional(),
   dispatcher: dispatcherSchema.optional().describe('Dispatching conversation. Explicitly pass the manager’s CODEX_THREAD_ID (codex) or ANTIGRAVITY_CONVERSATION_ID (agy) as sessionId when available.'),
   command: z.string().min(1).max(4096).optional().describe('Executable name or path. Omit to open the default shell.'),
   args: z.array(z.string().max(32768)).max(64).optional(),

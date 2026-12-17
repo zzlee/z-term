@@ -26,7 +26,8 @@ After upgrading an existing installation, an already-running daemon may still be
 | Tool | Behavior |
 | --- | --- |
 | `create_session` | Takes an absolute `cwd` and a unique `requestId`. Optionally takes `name`, `taskId`, `dispatcher`, `cols`, `rows`, and an executable `command` with `args`. With no command it opens the default interactive shell. Returns a stable session ID for the lifetime of the daemon session. |
-| `list_sessions` | Lists managed sessions, including exited processes still available for inspection. |
+| `list_sessions` | Lists managed sessions, including exited processes still available for inspection. The response includes the current daemon's `instanceId` when supported. |
+| `list_session_history` | Reads saved lifecycle events even with the daemon offline. Optionally filter by `taskId` and/or `sessionId`. Set `limit` from 1 to 200 (default 50). |
 | `list_review_decisions` | Lists saved human decisions, optionally filtered by `sessionId` or `taskId`. Use the decision `id` to reconcile repeated reads idempotently. Each record includes `result`, `decidedAt`, session and task identity, and optional `feedback`. |
 | `read_session` | Pass `sessionId` for recent rendered text or add `since` for raw ANSI output. Continue incremental reads with `nextSeq`, and check `hasMore` and `gap`. Start with `since: 0` to read from the beginning of available history. |
 | `send_input` | Takes `sessionId`, `requestId`, raw `text`, and optional `submit: true` to append Enter. Acknowledges writing to the PTY. Use a new request ID for each intentional write. |
@@ -43,6 +44,22 @@ The WebUI and native GUI support keyboard input, shortcuts, paste and viewport r
 A managed title beginning with `[待複核]` opens a review strip in either GUI. Accept or request changes, with optional feedback. Each session records one decision, and both GUIs update immediately. Review records are kept in the `<daemon socket path>.reviews` directory. The stdio MCP tool reads them after the session closes or either server restarts, and while the daemon is offline.
 
 Retry a session creation with the original options and request ID while the session exists. For an ambiguous input result, reuse the same request ID and input. The daemon remembers the latest 256 accepted input IDs per managed session. Session and request state survive MCP and web server reconnects for as long as the daemon keeps the session. A daemon restart ends its PTYs and clears that state.
+
+#### Managed session recovery
+
+The daemon saves managed lifecycle metadata under the configured socket path plus `.history`. The directory is private to the daemon's Unix account (0700) and each generation file is written atomically (0600). Use the same socket path in persistent storage across daemon restarts. History keeps session metadata for reconciliation and excludes launch commands and arguments, environment, credentials and terminal input/output. Each generation remains on disk until removed.
+
+`list_session_history` returns `{ schemaVersion: 1, daemonStatus, instanceId, events, hasMore }`. An `online` response identifies the daemon that served the query. Compare its `instanceId` to `list_sessions` before reconciling live and historical state, and retry the pair if the IDs differ. An `offline` response reads disk directly. A `legacy` response indicates a running daemon without history support and reads any existing history from disk. Both statuses return `instanceId: null`. Query failures leave current state unknown.
+
+Events are newest first in write order. Use narrower filters if `hasMore` is true. Each event includes `type`, `at` (UTC ISO 8601), `instanceId` (owning generation), `sessionId`, `taskId`, `requestId`, `cwd`, `name`, `index`, and `dispatcher`. Omitted task and dispatcher fields are recorded as `null`. Event types are `created`, `renamed`, `restarted`, and `ended`. For process state, consider lifecycle events and the current live snapshot. A rename can follow a worker exit.
+
+- `manual_close` records explicit removal through `close_session`.
+- `worker_exit` includes `exitCode` and `signal` (null for an ordinary exit). The session can remain in the live list as exited. A successful `restart_session` records `restarted` under the same session ID.
+- `restart_failed` records a failed restart after the prior running worker was stopped.
+- `daemon_shutdown` records a graceful daemon stop for a running worker. Prior worker exits retain their original reason.
+- `daemon_replaced` records that a new generation found a previously running worker without a saved end event. Its `at` is when the replacement observed the gap. The original end time and cause are unknown. Before the new daemon starts, an offline query can still show only the last saved events.
+
+For the first cutover from a legacy daemon, take a manager snapshot of its active managed sessions and agent conversation IDs before stopping it. Legacy sessions have no historical lifecycle records to backfill. After the approved cutover, query the new daemon's live sessions, saved history and review decisions, then reconcile those results with the snapshot and the manager's task records. Continuing an agent conversation uses a new PTY launched by the manager.
 
 ### One-Line Install (Linux)
 
@@ -64,7 +81,7 @@ Install and start in the background without creating a systemd service (manual C
 curl -fsSL https://raw.githubusercontent.com/zzlee/z-term/main/install.sh | ZTERM_NO_SYSTEMD=1 sh
 ```
 
-If Node.js >= 20 or build tools are not installed on Linux, `install.sh` automatically bootstraps an isolated Node.js 24 runtime under `~/.local/share/z-term/runtime` without `sudo` and installs the `z-term` CLI into `~/.local/bin/z-term`.
+If Node.js >= 20.8 or build tools are not installed on Linux, `install.sh` automatically bootstraps an isolated Node.js 24 runtime under `~/.local/share/z-term/runtime` without `sudo` and installs the `z-term` CLI into `~/.local/bin/z-term`.
 
 Optional installer overrides:
 
