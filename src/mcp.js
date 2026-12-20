@@ -90,6 +90,8 @@ register('create_session', 'Start an interactive shell or launch an executable w
   dispatcher: dispatcherSchema.optional().describe('Dispatching conversation. Explicitly pass the manager’s CODEX_THREAD_ID (codex) or ANTIGRAVITY_CONVERSATION_ID (agy) as sessionId when available.'),
   command: z.string().min(1).max(4096).optional().describe('Executable name or path. Omit to open the default shell.'),
   args: z.array(z.string().max(32768)).max(64).optional(),
+  env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(8192)).optional()
+    .describe('Extra environment variables for the session (e.g. CODEX_HOME). Stored in the owner-only session snapshot so restore can relaunch identically.'),
   cols: cols.optional(),
   rows: rows.optional(),
 }, (params) => ({ op: 'create', params }));
@@ -118,6 +120,12 @@ register('restart_session', 'Stop the current managed process and restart the se
 
 register('close_session', 'Stop the managed process and remove its session and output from z-termd.', { sessionId },
   (options) => ({ op: 'kill', ...options }));
+
+register('snapshot_sessions', 'Save a snapshot of every z-termd session (managed and personal): launch command/args/env, cwd, title/status, task metadata and output tail. Also saved automatically when z-termd shuts down.', {},
+  () => ({ op: 'snapshot', reason: 'mcp' }));
+
+register('restore_sessions', 'Relaunch sessions from the last saved snapshot (e.g. after a machine reboot). Sessions already present are skipped; exited sessions return as inspectable placeholders.', {},
+  () => ({ op: 'restore' }));
 
 const transport = new StdioServerTransport();
 server.server.onclose = () => daemon.close();

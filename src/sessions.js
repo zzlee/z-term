@@ -419,6 +419,56 @@ export class SessionManager extends EventEmitter {
   /**
    * Return serialized metadata for a single session.
    */
+  /** Snapshot entries for local (tmux-backed) personal sessions. */
+  snapshotSessions() {
+    this.refreshTmuxStates();
+    return Array.from(this.sessions.values()).map((session) => ({
+      backend: 'tmux',
+      id: session.id,
+      index: session.index,
+      name: session.name,
+      managed: false,
+      tmuxName: session.tmuxName,
+      lastCommand: session.tmuxCommand || null,
+      cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      alive: session.alive,
+      exitCode: session.exitCode,
+      createdAt: session.createdAt,
+      lastActivityAt: session.lastActivityAt,
+    }));
+  }
+
+  /**
+   * Recreate tmux personal sessions from snapshot entries. The shell and cwd
+   * are restored; the program that was running inside is not relaunched
+   * (its name is kept as lastCommand in the snapshot for reference).
+   */
+  restoreSnapshotSessions(entries) {
+    const restored = [];
+    const skipped = [];
+    const errors = [];
+    for (const entry of entries) {
+      if (entry.backend !== 'tmux') continue;
+      const existing = Array.from(this.sessions.values())
+        .find((s) => s.id === entry.id || (entry.tmuxName && s.tmuxName === entry.tmuxName));
+      if (existing) {
+        skipped.push(entry.id);
+        continue;
+      }
+      try {
+        const session = this.createSession({
+          name: entry.name, cwd: entry.cwd, cols: entry.cols, rows: entry.rows, tmux: true,
+        });
+        restored.push(session.id);
+      } catch (err) {
+        errors.push({ id: entry.id, error: err.message });
+      }
+    }
+    return { restored, skipped, errors };
+  }
+
   serializeSession(session) {
     let processTitle = session.shell.split('/').pop() || 'sh';
     if (!session.alive) {

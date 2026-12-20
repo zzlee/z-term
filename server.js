@@ -16,6 +16,7 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import { DaemonClient } from './src/daemon-client.js';
 import { SessionManager, resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
+import { loadSessionSnapshot } from './src/session-snapshot.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -334,6 +335,40 @@ export function createAppServer({
       res.status(201).json({ session });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Failed to spawn PTY session' });
+    }
+  });
+
+  app.post('/api/snapshot', async (_req, res) => {
+    try {
+      const extraSessions = manager.snapshotSessions();
+      if (!daemonClient) {
+        return res.status(501).json({ error: 'Session snapshot requires the z-termd daemon' });
+      }
+      const result = await daemonClient.request({ op: 'snapshot', reason: 'manual', extraSessions });
+      res.json({ ok: true, path: result.path, savedAt: result.savedAt, count: result.count });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Failed to save session snapshot' });
+    }
+  });
+
+  app.post('/api/restore', async (_req, res) => {
+    try {
+      if (!daemonClient) {
+        return res.status(501).json({ error: 'Session restore requires the z-termd daemon' });
+      }
+      const daemonResult = await daemonClient.request({ op: 'restore' });
+      const snapshot = loadSessionSnapshot(daemonClient.socketPath);
+      const tmuxResult = manager.restoreSnapshotSessions(snapshot?.sessions ?? []);
+      res.json({
+        ok: true,
+        path: daemonResult.path,
+        savedAt: daemonResult.savedAt,
+        restored: [...daemonResult.restored, ...tmuxResult.restored],
+        skipped: [...daemonResult.skipped, ...tmuxResult.skipped],
+        errors: [...daemonResult.errors, ...tmuxResult.errors],
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Failed to restore sessions' });
     }
   });
 

@@ -11,6 +11,7 @@ import { buildPtyEnv } from './src/pty-env.js';
 import { decideReview, isPendingReview } from './src/reviews.js';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { HISTORY_VERSION, listSessionHistory, openSessionHistory, sessionHistoryEvent } from './src/session-history.js';
+import { SNAPSHOT_VERSION, loadSessionSnapshot, saveSessionSnapshot, snapshotPathFor } from './src/session-snapshot.js';
 import { ScrollbackBuffer } from './src/scrollback.js';
 import { TerminalSnapshot } from './src/terminal-snapshot.js';
 
@@ -34,8 +35,21 @@ function clampDimension(value, min, max, fallback) {
   return Math.min(max, Math.max(min, num));
 }
 
-function managedCreateOptions({ name, cols = 80, rows = 24, cwd, command, args, taskId, dispatcher }) {
-  return JSON.stringify({ name, cols, rows, cwd, command, args, taskId, dispatcher });
+function managedCreateOptions({ name, cols = 80, rows = 24, cwd, command, args, env, taskId, dispatcher }) {
+  return JSON.stringify({ name, cols, rows, cwd, command, args, env, taskId, dispatcher });
+}
+
+const SNAPSHOT_SCROLLBACK_CHARS = 32 * 1024;
+
+function validEnvMap(env) {
+  if (env === undefined) return undefined;
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return null;
+  const entries = Object.entries(env);
+  if (entries.length > 64) return null;
+  for (const [key, value] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== 'string' || value.length > 8192) return null;
+  }
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -199,7 +213,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       : session.shell.endsWith('bash') || session.shell.endsWith('zsh')
         ? ['-l']
         : []);
-    const env = buildPtyEnv(session.id);
+    const env = { ...buildPtyEnv(session.id), ...(session.env ?? {}) };
     const ptyProcess = pty.spawn(session.shell, shellArgs, {
       name: 'xterm-256color',
       cols: session.cols,
@@ -271,10 +285,11 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
     return ptyProcess;
   }
 
-  function createSession(params, managed = false) {
-    const { name, cols = 80, rows = 24, cwd, failsafe = false, command, args, taskId, requestId, dispatcher } = params;
-    const index = nextIndex++;
-    const id = `d${index}-${managed ? randomUUID() : Math.random().toString(36).slice(2, 7)}`;
+  function createSession(params, managed = false, restoreEntry = null) {
+    const { name, cols = 80, rows = 24, cwd, failsafe = false, command, args, env, taskId, requestId, dispatcher } = params;
+    const index = restoreEntry?.index ?? nextIndex++;
+    if (index >= nextIndex) nextIndex = index + 1;
+    const id = restoreEntry?.id ?? `d${index}-${managed ? randomUUID() : Math.random().toString(36).slice(2, 7)}`;
     const shell = (managed && command) || (failsafe ? resolveFailsafeShell() : resolveDefaultShell());
     const safeCols = clampDimension(cols, 2, 500, 80);
     const safeRows = clampDimension(rows, 1, 200, 24);
@@ -293,7 +308,9 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       taskId: managed ? taskId : undefined,
       requestId: managed ? requestId : undefined,
       dispatcher: managed ? dispatcher : undefined,
+      command: managed && command ? command : undefined,
       args: managed && command ? (args ?? []) : undefined,
+      env: managed ? validEnvMap(env) ?? undefined : undefined,
       createParams: managed ? managedCreateOptions(params) : undefined,
       inputHistory: managed ? new Map() : undefined,
       shell,
@@ -301,8 +318,8 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       cwd: workingDir,
       cols: safeCols,
       rows: safeRows,
-      createdAt: new Date().toISOString(),
-      lastActivityAt: Date.now(),
+      createdAt: restoreEntry?.createdAt ?? new Date().toISOString(),
+      lastActivityAt: restoreEntry?.lastActivityAt ?? Date.now(),
       alive: true,
       exitCode: null,
       signal: null,
@@ -320,9 +337,22 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       pty: null,
     };
 
+    if (restoreEntry?.review) session.review = restoreEntry.review;
     try {
-      spawnSessionPty(session);
-      if (managed) persistHistory([sessionHistoryEvent('created', instanceId, session)]);
+      if (restoreEntry && !restoreEntry.alive) {
+        // Retain exited sessions as inspectable placeholders; restart revives them.
+        session.alive = false;
+        session.exitCode = restoreEntry.exitCode ?? null;
+        session.signal = restoreEntry.signal ?? null;
+      } else {
+        spawnSessionPty(session);
+      }
+      if (restoreEntry?.scrollbackTail) {
+        const notice = `\r\n\x1b[90m[Restored from snapshot saved ${restoreEntry.savedAt ?? ''}; previous output tail below]\x1b[0m\r\n`;
+        recordOutput(session, notice + restoreEntry.scrollbackTail);
+      }
+      if (managed && !restoreEntry) persistHistory([sessionHistoryEvent('created', instanceId, session)]);
+      if (managed && restoreEntry) persistHistory([sessionHistoryEvent('restarted', instanceId, session, { reason: 'snapshot_restore' })]);
     } catch (err) {
       stopSessionPty(session);
       session.snapshot.dispose();
@@ -355,6 +385,85 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
   }, 2000);
   processPollInterval.unref();
 
+  function snapshotEntry(session) {
+    flushSessionOutput(session);
+    const tail = session.scrollback.snapshot().slice(-SNAPSHOT_SCROLLBACK_CHARS);
+    return {
+      backend: 'z-termd',
+      id: session.id,
+      index: session.index,
+      name: session.name,
+      managed: session.managed,
+      taskId: session.taskId ?? null,
+      requestId: session.requestId ?? null,
+      dispatcher: session.dispatcher ?? null,
+      command: session.command ?? null,
+      args: session.args ?? null,
+      env: session.env ?? null,
+      failsafe: session.failsafe,
+      cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      alive: session.alive,
+      exitCode: session.exitCode,
+      signal: session.signal,
+      createdAt: session.createdAt,
+      lastActivityAt: session.lastActivityAt,
+      review: session.review ?? null,
+      scrollbackTail: tail || null,
+    };
+  }
+
+  function collectSnapshot(reason, extraSessions = []) {
+    return {
+      schemaVersion: SNAPSHOT_VERSION,
+      savedAt: new Date().toISOString(),
+      instanceId,
+      reason,
+      nextIndex,
+      sessions: [...Array.from(sessions.values()).map(snapshotEntry), ...extraSessions],
+    };
+  }
+
+  function saveSnapshot(reason, extraSessions = []) {
+    const snapshot = collectSnapshot(reason, extraSessions);
+    const file = saveSessionSnapshot(socketPath, snapshot);
+    return { file, snapshot };
+  }
+
+  function restoreSnapshot() {
+    const snapshot = loadSessionSnapshot(socketPath);
+    if (!snapshot) return { restored: [], skipped: [], errors: [], savedAt: null };
+    const restored = [];
+    const skipped = [];
+    const errors = [];
+    for (const entry of snapshot.sessions) {
+      if (entry.backend && entry.backend !== 'z-termd') continue; // tmux entries are restored by the server
+      const existing = sessions.get(entry.id)
+        ?? (entry.requestId ? Array.from(sessions.values()).find((s) => s.requestId === entry.requestId) : undefined);
+      if (existing) {
+        skipped.push(entry.id);
+        continue;
+      }
+      try {
+        const params = {
+          name: entry.name, cols: entry.cols, rows: entry.rows, cwd: entry.cwd,
+          failsafe: entry.failsafe, command: entry.command ?? undefined,
+          args: entry.args ?? undefined, env: entry.env ?? undefined,
+          taskId: entry.taskId ?? undefined, requestId: entry.requestId ?? undefined,
+          dispatcher: entry.dispatcher ?? undefined,
+        };
+        const session = createSession(params, Boolean(entry.managed), { ...entry, savedAt: snapshot.savedAt });
+        restored.push(session.id);
+      } catch (err) {
+        errors.push({ id: entry.id, error: err.message });
+      }
+    }
+    if (snapshot.nextIndex > nextIndex) nextIndex = snapshot.nextIndex;
+    broadcastSessionsChanged();
+    return { restored, skipped, errors, savedAt: snapshot.savedAt };
+  }
+
   function handleMessage(socket, msg) {
     if (!msg || typeof msg.op !== 'string') return;
     const reply = (payload) => {
@@ -374,7 +483,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
     switch (op) {
       case 'ping':
         return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1, sessionDispatcher: 1,
-          sessionHistory: HISTORY_VERSION, instanceId });
+          sessionHistory: HISTORY_VERSION, sessionSnapshot: SNAPSHOT_VERSION, instanceId });
 
       case 'subscribe':
         subscribers.add(socket);
@@ -674,6 +783,24 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
         return reply({ ok: true });
       }
 
+      case 'snapshot': {
+        try {
+          const extra = Array.isArray(msg.extraSessions) ? msg.extraSessions : [];
+          const { file, snapshot } = saveSnapshot(msg.reason || 'manual', extra);
+          return reply({ ok: true, path: file, savedAt: snapshot.savedAt, count: snapshot.sessions.length });
+        } catch (err) {
+          return reply({ ok: false, code: 'SNAPSHOT_STORAGE', error: err.message });
+        }
+      }
+
+      case 'restore': {
+        try {
+          return reply({ ok: true, path: snapshotPathFor(socketPath), ...restoreSnapshot() });
+        } catch (err) {
+          return reply({ ok: false, code: 'SNAPSHOT_RESTORE', error: err.message });
+        }
+      }
+
       default:
         return reply({ ok: false, error: `Unknown op: ${msg.op}` });
     }
@@ -714,6 +841,15 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
 
   async function close() {
     clearInterval(processPollInterval);
+    try {
+      // Capture every session (managed and personal) so a later restore can
+      // relaunch them after a machine shutdown or daemon restart.
+      const previous = loadSessionSnapshot(socketPath);
+      const foreign = (previous?.sessions ?? []).filter((e) => e.backend && e.backend !== 'z-termd');
+      saveSnapshot('daemon_shutdown', foreign);
+    } catch (err) {
+      console.error('[session snapshot] Failed to save on shutdown:', err.message);
+    }
     let historyError;
     if (appendHistory) {
       const endings = [];

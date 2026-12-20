@@ -272,6 +272,100 @@ cmd_restart() {
   cmd_start
 }
 
+
+api_post() {
+  ensure_node
+  ZTERM_TOKEN="$ZTERM_TOKEN" "$ZTERM_NODE_BIN" -e '
+    const url = process.argv[1];
+    const token = process.env.ZTERM_TOKEN || "";
+    const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+    fetch(url, { method: "POST", headers, body: "{}", signal: AbortSignal.timeout(10000) })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        process.stdout.write(JSON.stringify(data));
+        if (!r.ok) process.exit(1);
+      })
+      .catch(() => process.exit(1));
+  ' "http://$(health_host):${ZTERM_PORT}$1" 2>/dev/null
+}
+
+daemon_snapshot() {
+  [ -S "$ZTERM_DAEMON_SOCK" ] || return 1
+  [ -n "$ZTERM_NODE_BIN" ] && [ -x "$ZTERM_NODE_BIN" ] || return 1
+  "$ZTERM_NODE_BIN" -e '
+    const net = require("node:net");
+    const sock = net.createConnection(process.argv[1]);
+    let buf = "";
+    const timer = setTimeout(() => process.exit(1), 5000);
+    sock.on("connect", () => sock.write(JSON.stringify({ id: 1, op: "snapshot", reason: "shutdown" }) + "\n"));
+    sock.on("data", (c) => {
+      buf += c.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const msg = JSON.parse(buf.slice(0, nl));
+          if (msg.ok) {
+            process.stdout.write(JSON.stringify(msg));
+            sock.destroy();
+            process.exit(0);
+          }
+        } catch {}
+        sock.destroy();
+        process.exit(1);
+      }
+    });
+    sock.on("error", () => { clearTimeout(timer); process.exit(1); });
+  ' "$ZTERM_DAEMON_SOCK" 2>/dev/null
+}
+
+cmd_shutdown() {
+  snapshot_json=""
+  if snapshot_json="$(api_post /api/snapshot)"; then
+    :
+  elif snapshot_json="$(daemon_snapshot)"; then
+    :
+  else
+    snapshot_json=""
+  fi
+  if [ -n "$snapshot_json" ]; then
+    printf '%s\n' "$snapshot_json" | "$ZTERM_NODE_BIN" -e '
+      let buf = "";
+      process.stdin.on("data", (c) => buf += c);
+      process.stdin.on("end", () => {
+        try {
+          const d = JSON.parse(buf);
+          process.stdout.write(`Session snapshot saved: ${d.count} session(s) at ${d.savedAt}\n  ${d.path}\n`);
+        } catch {}
+      });
+    '
+  else
+    printf 'Warning: could not save a session snapshot (server and daemon unreachable).\n' >&2
+  fi
+  cmd_stop --all
+  printf 'z-term shut down. Run "z-term restore" to relaunch the saved sessions.\n'
+}
+
+cmd_restore() {
+  if ! fetch_health >/dev/null 2>&1; then
+    cmd_start
+  fi
+  if restore_json="$(api_post /api/restore)"; then
+    printf '%s\n' "$restore_json" | "$ZTERM_NODE_BIN" -e '
+      let buf = "";
+      process.stdin.on("data", (c) => buf += c);
+      process.stdin.on("end", () => {
+        const d = JSON.parse(buf);
+        process.stdout.write(`Restored ${d.restored.length} session(s) from snapshot saved ${d.savedAt ?? "(none)"}; skipped ${d.skipped.length} already present.\n`);
+        for (const e of d.errors) process.stdout.write(`  failed: ${e.id}: ${e.error}\n`);
+      });
+    '
+  else
+    printf 'Error: restore request failed. Is the daemon running a version with session snapshot support?\n' >&2
+    return 1
+  fi
+}
+
 cmd_status() {
   url="http://$(health_host):${ZTERM_PORT}"
   running=0
@@ -380,6 +474,8 @@ Commands:
   start             Start z-term in the background (or via systemd user service)
   stop [--all]      Stop the web server (--all also stops z-termd PTY daemon)
   restart [--all]   Restart the web server (--all restarts z-termd too)
+  shutdown          Save a snapshot of all sessions, then stop server and daemon
+  restore           Start z-term if needed and relaunch sessions from the last snapshot
   status            Show service status, URL, and active session count
   logs              Follow service logs
   run [args...]     Run z-term server in the foreground
@@ -403,6 +499,8 @@ case "$cmd" in
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
   restart) cmd_restart "$@" ;;
+  shutdown) cmd_shutdown "$@" ;;
+  restore) cmd_restore "$@" ;;
   status) cmd_status "$@" ;;
   logs) cmd_logs "$@" ;;
   update) cmd_update "$@" ;;

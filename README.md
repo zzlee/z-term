@@ -32,6 +32,8 @@ After upgrading an existing installation, an already-running daemon may still be
 | `read_session` | Pass `sessionId` for recent rendered text or add `since` for raw ANSI output. Continue incremental reads with `nextSeq`, and check `hasMore` and `gap`. Start with `since: 0` to read from the beginning of available history. |
 | `send_input` | Takes `sessionId`, `requestId`, raw `text`, and optional `submit: true` to append Enter. Acknowledges writing to the PTY. Use a new request ID for each intentional write. |
 | `rename_session`, `resize_session`, `restart_session`, `close_session` | Control the managed session. Closing removes it and its terminal output from the daemon. |
+| `snapshot_sessions` | Save a snapshot of every daemon session (managed and personal) for later restore. |
+| `restore_sessions` | Relaunch sessions from the last snapshot; sessions already present are skipped. |
 
 To group workers by the dispatching conversation, explicitly pass `dispatcher: { agent, sessionId, label? }` when creating each worker. Use `agent: "codex"` with the manager's `CODEX_THREAD_ID`, or `agent: "agy"` with its `ANTIGRAVITY_CONVERSATION_ID`. Read the ID in the manager's tool environment. Omit `dispatcher` when the original conversation ID is unavailable. The MCP server asks for a daemon upgrade when a request includes this option and the running daemon lacks support.
 
@@ -58,6 +60,12 @@ Events are newest first in write order. Use narrower filters if `hasMore` is tru
 - `restart_failed` records a failed restart after the prior running worker was stopped.
 - `daemon_shutdown` records a graceful daemon stop for a running worker. Prior worker exits retain their original reason.
 - `daemon_replaced` records that a new generation found a previously running worker without a saved end event. Its `at` is when the replacement observed the gap. The original end time and cause are unknown. Before the new daemon starts, an offline query can still show only the last saved events.
+
+#### Shutdown snapshot and restore
+
+`z-term shutdown` first saves a snapshot of every session — managed workers and personal terminals, including legacy `tmux` personal sessions — then stops the server and daemon. The daemon also saves the same snapshot automatically whenever it shuts down gracefully (for example during a machine shutdown via systemd), so an explicit `shutdown` is only needed to stop z-term while the machine keeps running. The snapshot lives at `<daemon socket path>.snapshot.json` (0600, written atomically) and records each session's launch command and arguments, extra environment, working directory, size, title/status, task and dispatcher metadata, review decision, alive/exited state with exit code, and the last 32K characters of terminal output. Unlike the lifecycle history, it intentionally contains launch details, so treat the file as private.
+
+After a reboot, `z-term restore` starts z-term if needed and relaunches every session from the last snapshot under its original session ID and title: running sessions start again with their saved command (the previous output tail is shown above the new output), exited sessions return as inspectable placeholders that `restart_session` can revive, and sessions already present are skipped, so restore is safe to run twice. `tmux` personal sessions come back as shells in their saved working directory; the program that was running inside them is recorded as `lastCommand` in the snapshot but not relaunched. Restoring a worker relaunches its original command — it does not resume the agent's native conversation; the manager still decides whether and how to continue the task.
 
 For the first cutover from a legacy daemon, take a manager snapshot of its active managed sessions and agent conversation IDs before stopping it. Legacy sessions have no historical lifecycle records to backfill. After the approved cutover, query the new daemon's live sessions, saved history and review decisions, then reconcile those results with the snapshot and the manager's task records. Continuing an agent conversation uses a new PTY launched by the manager.
 
@@ -105,6 +113,8 @@ z-term status           # Check running state, URL, and active sessions
 z-term logs             # Follow server logs
 z-term restart          # Restart web server (keeps z-termd PTY sessions alive)
 z-term stop [--all]     # Stop web server (--all also stops z-termd)
+z-term shutdown         # Snapshot all sessions, then stop server and daemon
+z-term restore          # Relaunch sessions from the last snapshot
 z-term update           # Upgrade in place via install.sh (and update z-term-gui if enabled)
 z-term uninstall        # Remove z-term (--purge also deletes state/uploads)
 ```
