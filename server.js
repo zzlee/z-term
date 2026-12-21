@@ -172,6 +172,7 @@ export function createAppServer({
   tmuxStatus,
   uploadDir,
   uploadTtlMs,
+  allowShutdownExit = false,
 } = {}) {
   const app = express();
   const server = http.createServer(app);
@@ -369,6 +370,23 @@ export function createAppServer({
       });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Failed to restore sessions' });
+    }
+  });
+
+  app.post('/api/shutdown', async (_req, res) => {
+    try {
+      if (!daemonClient) {
+        return res.status(501).json({ error: 'Session shutdown requires the z-termd daemon' });
+      }
+      const extraSessions = manager.snapshotSessions();
+      const result = await daemonClient.request({ op: 'shutdown', extraSessions });
+      res.json({ ok: true, path: result.path, savedAt: result.savedAt, count: result.count });
+      if (allowShutdownExit) {
+        // Clean exit: systemd Restart=on-failure will not revive the service.
+        setTimeout(() => process.exit(0), 150);
+      }
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Failed to shut down' });
     }
   });
 
@@ -739,7 +757,7 @@ Options:
   const token = cli.token || process.env.ZTERM_TOKEN || '';
 
   const hosts = host.split(',').map((h) => h.trim()).filter(Boolean);
-  const { app, server, closeAll } = createAppServer({ defaultCwd, token });
+  const { app, server, closeAll } = createAppServer({ defaultCwd, token, allowShutdownExit: true });
   const extraServers = [];
 
   server.listen(port, hosts[0], () => {

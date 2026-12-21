@@ -1068,6 +1068,15 @@ body {
   gap: 8px;
 }
 
+.drawer-footer-row-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.drawer-danger-btn {
+  color: #ff8a80;
+  border-color: rgba(255, 82, 82, 0.45);
+}
+
 .drawer-action-btn,
 .drawer-primary-btn,
 .drawer-secondary-btn,

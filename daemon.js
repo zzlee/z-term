@@ -55,7 +55,7 @@ function validEnvMap(env) {
 /**
  * Start the z-termd PTY persistence daemon listening on a Unix domain socket.
  */
-export async function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd } = {}) {
+export async function startDaemon({ socketPath = getDefaultSocketPath(), defaultCwd, exitOnShutdown = false } = {}) {
   const resolvedDefaultCwd = defaultCwd || process.env.ZTERM_CWD || process.env.HOME || os.homedir() || process.cwd();
   mkdirSync(path.dirname(socketPath), { recursive: true });
   socketPath = path.join(realpathSync(path.dirname(socketPath)), path.basename(socketPath));
@@ -793,6 +793,24 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
         }
       }
 
+      case 'shutdown': {
+        // Snapshot every session, reply, then close the daemon (which
+        // snapshots again on the way out). Used by the UI shutdown button.
+        try {
+          const extra = Array.isArray(msg.extraSessions) ? msg.extraSessions : [];
+          const { file, snapshot } = saveSnapshot('shutdown', extra);
+          reply({ ok: true, path: file, savedAt: snapshot.savedAt, count: snapshot.sessions.length });
+        } catch (err) {
+          return reply({ ok: false, code: 'SNAPSHOT_STORAGE', error: err.message });
+        }
+        setTimeout(() => {
+          closeDaemon()
+            .catch(() => {})
+            .finally(() => { if (exitOnShutdown) process.exit(0); });
+        }, 50);
+        return;
+      }
+
       case 'restore': {
         try {
           return reply({ ok: true, path: snapshotPathFor(socketPath), ...restoreSnapshot() });
@@ -926,7 +944,7 @@ function isMainModule() {
 
 if (isMainModule()) {
   const socketPath = getDefaultSocketPath();
-  startDaemon({ socketPath })
+  startDaemon({ socketPath, exitOnShutdown: true })
     .then(({ closeDaemon }) => {
       console.log(`z-termd listening on ${socketPath}`);
       const shutdown = async () => {

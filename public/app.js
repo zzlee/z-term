@@ -279,6 +279,9 @@ class ZTermApp {
       drawerSectionLabel: document.getElementById('drawer-section-label'),
       drawerKeyboardBtn: document.getElementById('drawer-keyboard-btn'),
       drawerSettingsBtn: document.getElementById('drawer-settings-btn'),
+      snapshotBtn: document.getElementById('snapshot-btn'),
+      restoreBtn: document.getElementById('restore-btn'),
+      shutdownBtn: document.getElementById('shutdown-btn'),
       extraKeys: document.getElementById('extra-keys'),
       terminalContainer: document.getElementById('terminal-container'),
       reviewStrip: document.getElementById('review-strip'),
@@ -402,6 +405,9 @@ class ZTermApp {
     this.el.drawerSettingsBtn.textContent = tr.settingsBtn;
     this.el.newSessionBtn.textContent = tr.newSessionBtn;
     this.el.newFailsafeBtn.textContent = tr.failsafeBtn;
+    if (this.el.snapshotBtn) { this.el.snapshotBtn.textContent = tr.snapshotBtn; this.el.snapshotBtn.title = tr.snapshotTitle; }
+    if (this.el.restoreBtn) { this.el.restoreBtn.textContent = tr.restoreBtn; this.el.restoreBtn.title = tr.restoreTitle; }
+    if (this.el.shutdownBtn) { this.el.shutdownBtn.textContent = tr.shutdownBtn; this.el.shutdownBtn.title = tr.shutdownTitle; }
     if (this.el.installAppBtn) {
       this.el.installAppBtn.textContent = tr.installAppBtn;
     }
@@ -754,6 +760,44 @@ class ZTermApp {
       this.updateActiveHeader();
     } catch {
       this.showToast(this.t().toastCloseFailed);
+    }
+  }
+
+  async snapshotSessions() {
+    try {
+      const res = await this.apiFetch('/api/snapshot', { method: 'POST', body: '{}' });
+      if (!res.ok) throw new Error('Snapshot failed');
+      const data = await res.json();
+      this.showToast(this.t().toastSnapshot(data.count));
+    } catch (err) {
+      if (err.message !== 'Unauthorized') this.showToast(this.t().toastSnapshotFailed);
+    }
+  }
+
+  async restoreSessions() {
+    try {
+      const res = await this.apiFetch('/api/restore', { method: 'POST', body: '{}' });
+      if (!res.ok) throw new Error('Restore failed');
+      const data = await res.json();
+      this.showToast(this.t().toastRestored(data.restored.length, data.skipped.length));
+      const list = await this.apiFetch('/api/sessions');
+      const { sessions } = await list.json();
+      this.sessions = sessions || this.sessions;
+      this.renderSessionList();
+    } catch (err) {
+      if (err.message !== 'Unauthorized') this.showToast(this.t().toastRestoreFailed);
+    }
+  }
+
+  async shutdownServer() {
+    if (!window.confirm(this.t().shutdownConfirm)) return;
+    try {
+      const res = await this.apiFetch('/api/shutdown', { method: 'POST', body: '{}' });
+      if (!res.ok) throw new Error('Shutdown failed');
+      const data = await res.json();
+      this.showToast(this.t().toastShutdown(data.count));
+    } catch (err) {
+      if (err.message !== 'Unauthorized') this.showToast(this.t().toastShutdownFailed);
     }
   }
 
@@ -3079,6 +3123,9 @@ class ZTermApp {
       this.closeDrawer({ focus: false });
       this.openSettings();
     });
+    this.el.snapshotBtn?.addEventListener('click', () => this.snapshotSessions());
+    this.el.restoreBtn?.addEventListener('click', () => this.restoreSessions());
+    this.el.shutdownBtn?.addEventListener('click', () => this.shutdownServer());
 
     // Top bar & in-place selection actions
     this.el.extraKeysToggleBtn.addEventListener('click', () => this.toggleExtraKeys());

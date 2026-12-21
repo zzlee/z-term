@@ -185,6 +185,7 @@ pub struct ZTermGuiApp {
     search_focus_requested: bool,
 
     settings_open: bool,
+    shutdown_confirm_open: bool,
     settings_tab: SettingsTab,
     settings_draft: GuiConfig,
 
@@ -283,6 +284,7 @@ impl ZTermGuiApp {
             search_idx: None,
             search_focus_requested: false,
             settings_open: false,
+            shutdown_confirm_open: false,
             settings_tab: SettingsTab::General,
             settings_draft,
             auth_open: false,
@@ -857,7 +859,7 @@ impl ZTermGuiApp {
     }
 
     fn handle_terminal_input(&mut self, ctx: &Context) {
-        let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some();
+        let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some() || self.shutdown_confirm_open;
         if modal_open || ctx.memory(|m| m.has_focus(egui::Id::new(REVIEW_FEEDBACK_ID))) {
             return;
         }
@@ -1297,7 +1299,7 @@ impl ZTermGuiApp {
             self.sidebar_overlay_rect = None;
             return;
         }
-        let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some();
+        let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some() || self.shutdown_confirm_open;
         if modal_open {
             self.sidebar_hover_open = false;
             self.sidebar_leave_at = None;
@@ -1697,6 +1699,29 @@ impl ZTermGuiApp {
         }
 
         footer.add_space(4.0);
+        let (snapshot, restore) = sidebar_button_row(
+            &mut footer,
+            28.0,
+            egui::Button::new(tr.snapshot),
+            egui::Button::new(tr.restore),
+        );
+        if snapshot.clicked() {
+            self.client.session_action("snapshot");
+        }
+        if restore.clicked() {
+            self.client.session_action("restore");
+        }
+        footer.add_space(4.0);
+        let shutdown_btn = egui::Button::new(
+            RichText::new(tr.shutdown).color(Color32::from_rgb(0xff, 0x8a, 0x80)),
+        )
+        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xff, 0x52, 0x52, 0x73)));
+        let shutdown_resp = footer.add_sized([footer.available_width(), 28.0], shutdown_btn);
+        if shutdown_resp.clicked() {
+            self.shutdown_confirm_open = true;
+        }
+
+        footer.add_space(4.0);
         let extra_btn = if self.config.extra_keys_layout != ExtraKeysLayout::Hidden {
             egui::Button::new(RichText::new(tr.extra_keys).color(p.ui_accent))
                 .stroke(Stroke::new(1.0, p.ui_accent))
@@ -1964,7 +1989,7 @@ impl ZTermGuiApp {
             self.sidebar_overlay_rect = Some(area_resp.response.rect);
         } else {
             self.sidebar_overlay_rect = None;
-            let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some();
+            let modal_open = self.settings_open || self.auth_open || self.rename_target.is_some() || self.shutdown_confirm_open;
             if !modal_open {
                 let mid_y = ((self.topbar_bottom_y + screen_rect.bottom()) * 0.5)
                     .max(self.topbar_bottom_y + 36.0);
@@ -2138,6 +2163,40 @@ impl ZTermGuiApp {
                 self.rename_target = None;
             } else if close {
                 self.rename_target = None;
+            }
+        }
+
+        if self.shutdown_confirm_open {
+            let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+            let mut confirm = false;
+            egui::Window::new(tr.shutdown_confirm_title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.label(tr.shutdown_confirm_body);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(tr.cancel).clicked() {
+                            close = true;
+                        }
+                        if ui
+                            .button(
+                                RichText::new(tr.shutdown)
+                                    .color(Color32::from_rgb(0xff, 0x8a, 0x80)),
+                            )
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.shutdown_confirm_open = false;
+                self.client.session_action("shutdown");
+            } else if close {
+                self.shutdown_confirm_open = false;
             }
         }
 

@@ -153,6 +153,11 @@ pub struct Strings {
     pub sidebar_pinned_label: &'static str,
     pub toast_sidebar_pinned: &'static str,
     pub toast_sidebar_auto_collapse: &'static str,
+    pub snapshot: &'static str,
+    pub restore: &'static str,
+    pub shutdown: &'static str,
+    pub shutdown_confirm_title: &'static str,
+    pub shutdown_confirm_body: &'static str,
 }
 
 const ZH_TW: Strings = Strings {
@@ -279,6 +284,11 @@ const ZH_TW: Strings = Strings {
     sidebar_pinned_label: "釘選側邊欄（取消勾選則自動收縮）",
     toast_sidebar_pinned: "側邊欄已釘選",
     toast_sidebar_auto_collapse: "側邊欄已切換為自動收縮",
+    snapshot: "快照",
+    restore: "恢復",
+    shutdown: "關機",
+    shutdown_confirm_title: "關閉 z-term",
+    shutdown_confirm_body: "儲存快照並關閉 z-term？所有工作階段會結束，之後可用「恢復」或 z-term restore 還原。",
 };
 
 const EN: Strings = Strings {
@@ -405,6 +415,11 @@ const EN: Strings = Strings {
     sidebar_pinned_label: "Pin Sidebar (uncheck for auto-collapse)",
     toast_sidebar_pinned: "Sidebar pinned",
     toast_sidebar_auto_collapse: "Sidebar set to auto-collapse",
+    snapshot: "Snapshot",
+    restore: "Restore",
+    shutdown: "Shutdown",
+    shutdown_confirm_title: "Shut down z-term",
+    shutdown_confirm_body: "Save a snapshot and shut down z-term? All sessions will end; restore them later with Restore or z-term restore.",
 };
 
 pub fn strings(lang: Lang) -> &'static Strings {

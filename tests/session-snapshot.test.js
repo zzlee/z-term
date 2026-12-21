@@ -82,3 +82,26 @@ test('snapshot on shutdown and restore relaunches managed and personal sessions'
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('shutdown op snapshots then closes the daemon', { timeout: 20000 }, async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-shutdown-test-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  const client = new DaemonClient({ socketPath, autoSpawn: false, subscribe: false });
+  try {
+    await client.request({ op: 'create', params: { name: 'shutdown-test', cwd: tmpDir } });
+    const res = await client.request({ op: 'shutdown' });
+    assert.equal(res.ok, true);
+    assert.equal(res.count, 1);
+    await sleep(400);
+    await assert.rejects(client.request({ op: 'ping' }));
+    const { loadSessionSnapshot } = await import('../src/session-snapshot.js');
+    const snapshot = loadSessionSnapshot(socketPath);
+    assert.equal(snapshot.sessions.length, 1);
+    assert.equal(snapshot.sessions[0].name, 'shutdown-test');
+  } finally {
+    client.close();
+    await daemon.closeDaemon().catch(() => {});
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

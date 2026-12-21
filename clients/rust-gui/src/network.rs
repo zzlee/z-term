@@ -285,6 +285,45 @@ impl BackendClient {
         });
     }
 
+    /// POST a session snapshot / restore / shutdown action and toast the result.
+    pub fn session_action(&self, action: &'static str) {
+        let client = self.clone();
+        self.rt.spawn(async move {
+            let (base, token) = client.credentials();
+            let Ok(url) = http_url(&base, &format!("/api/{action}")) else {
+                return;
+            };
+            let res = client
+                .apply_auth(client.http.post(url).json(&serde_json::json!({})), &token)
+                .send()
+                .await;
+            match res {
+                Ok(r) if r.status() == StatusCode::UNAUTHORIZED => {
+                    client.emit(BackendEvent::AuthRequired);
+                }
+                Ok(r) if r.status().is_success() => {
+                    let body: serde_json::Value = r.json().await.unwrap_or_default();
+                    let msg = match action {
+                        "snapshot" => format!("已儲存快照（{} 個工作階段）", body["count"].as_u64().unwrap_or(0)),
+                        "restore" => format!(
+                            "已恢復 {} 個工作階段（跳過 {} 個已存在）",
+                            body["restored"].as_array().map(|a| a.len()).unwrap_or(0),
+                            body["skipped"].as_array().map(|a| a.len()).unwrap_or(0)
+                        ),
+                        _ => format!("已儲存快照（{} 個）並關閉 z-term", body["count"].as_u64().unwrap_or(0)),
+                    };
+                    client.emit(BackendEvent::Toast(msg));
+                    if action == "restore" {
+                        client.fetch_sessions();
+                    }
+                }
+                _ => {
+                    client.emit(BackendEvent::Toast(format!("{action} 失敗")));
+                }
+            }
+        });
+    }
+
     pub fn kill_session(&self, id: String) {
         self.disconnect_term(&id);
         let client = self.clone();
