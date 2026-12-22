@@ -362,6 +362,10 @@ pub struct GuiConfig {
     pub scrollback_lines: usize,
     pub recent_servers: Vec<String>,
     pub shortcuts: ShortcutConfig,
+    /// Offer this desktop's X display for ssh -X style forwarding from the
+    /// server. Off by default: enabling it lets programs in server sessions
+    /// open windows on (and read input from) this desktop's X server.
+    pub x11_forward: bool,
 }
 
 impl Default for GuiConfig {
@@ -387,6 +391,7 @@ impl Default for GuiConfig {
             scrollback_lines: 20_000,
             recent_servers: vec!["http://127.0.0.1:7681".to_string()],
             shortcuts: ShortcutConfig::default(),
+            x11_forward: false,
         }
     }
 }

@@ -1,7 +1,7 @@
 use crate::protocol::{
-    encode_uri_component, guess_mime_type, http_url, ws_events_url, ws_term_url,
-    CreateSessionBody, EventsServerMsg, RenameBody, ReviewBody, ReviewDecision, SessionEnvelope,
-    SessionInfo, SessionsResponse, TermClientMsg, TermServerMsg, UploadResponse,
+    encode_uri_component, guess_mime_type, http_url, ws_events_url, ws_term_url, ws_x11_url,
+    CreateSessionBody, EventsClientMsg, EventsServerMsg, RenameBody, ReviewBody, ReviewDecision,
+    SessionEnvelope, SessionInfo, SessionsResponse, TermClientMsg, TermServerMsg, UploadResponse,
 };
 use crate::terminal::TerminalEngine;
 use futures_util::{SinkExt, StreamExt};
@@ -9,7 +9,7 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -74,6 +74,8 @@ pub struct BackendClient {
     conns: Arc<Mutex<HashMap<String, TermConn>>>,
     events_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     next_conn_id: Arc<AtomicU64>,
+    x11_forward: Arc<AtomicBool>,
+    x11_cookie: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
 impl BackendClient {
@@ -97,11 +99,23 @@ impl BackendClient {
             conns: Arc::new(Mutex::new(HashMap::new())),
             events_task: Arc::new(Mutex::new(None)),
             next_conn_id: Arc::new(AtomicU64::new(1)),
+            x11_forward: Arc::new(AtomicBool::new(false)),
+            x11_cookie: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn update_credentials(&self, base_url: String, token: String) {
         *self.auth.write() = (base_url, token);
+    }
+
+    /// Enable/disable offering this desktop's X display for forwarding.
+    /// Takes effect on the next events-loop (re)connect; callers restart the
+    /// events loop after changing it.
+    pub fn set_x11_forward(&self, enabled: bool) {
+        self.x11_forward.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            *self.x11_cookie.lock() = None;
+        }
     }
 
     fn emit(&self, ev: BackendEvent) {
@@ -454,6 +468,15 @@ impl BackendClient {
                     Ok(Ok((ws, _))) => {
                         client.emit(BackendEvent::EventsStatus(true));
                         let (mut write, mut read) = ws.split();
+                        if client.x11_forward.load(Ordering::Relaxed)
+                            && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+                        {
+                            if let Ok(payload) =
+                                serde_json::to_string(&EventsClientMsg::X11Register)
+                            {
+                                let _ = write.send(Message::Text(payload.into())).await;
+                            }
+                        }
                         let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
                         ping_interval.tick().await;
                         let mut last_inbound = Instant::now();
@@ -473,10 +496,19 @@ impl BackendClient {
                                             last_inbound = Instant::now();
                                             match msg {
                                                 Message::Text(text) => {
-                                                    if let Ok(EventsServerMsg::Sessions { sessions }) =
-                                                        serde_json::from_str::<EventsServerMsg>(&text)
-                                                    {
-                                                        client.emit(BackendEvent::SessionsUpdated(sessions));
+                                                    match serde_json::from_str::<EventsServerMsg>(&text) {
+                                                        Ok(EventsServerMsg::Sessions { sessions }) => {
+                                                            client.emit(BackendEvent::SessionsUpdated(sessions));
+                                                        }
+                                                        Ok(EventsServerMsg::X11Registered { cookie, .. }) => {
+                                                            *client.x11_cookie.lock() = cookie
+                                                                .as_deref()
+                                                                .and_then(crate::x11::parse_cookie_hex);
+                                                        }
+                                                        Ok(EventsServerMsg::X11Open { id }) => {
+                                                            client.spawn_x11_relay(id);
+                                                        }
+                                                        Err(_) => {}
                                                     }
                                                 }
                                                 Message::Ping(data) => {
@@ -509,6 +541,20 @@ impl BackendClient {
             }
         });
         *self.events_task.lock() = Some(handle);
+    }
+
+    fn spawn_x11_relay(&self, channel_id: String) {
+        if !self.x11_forward.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(cookie) = self.x11_cookie.lock().clone() else {
+            return;
+        };
+        let (base, token) = self.credentials();
+        let Ok(url) = ws_x11_url(&base, &channel_id, &token) else {
+            return;
+        };
+        self.rt.spawn(crate::x11::relay_channel(url, cookie));
     }
 
     pub fn ensure_term_connected(

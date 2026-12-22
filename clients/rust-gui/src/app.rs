@@ -259,6 +259,7 @@ impl ZTermGuiApp {
             event_tx,
             Arc::clone(&repaint),
         );
+        client.set_x11_forward(config.x11_forward);
         client.fetch_sessions();
         client.start_events_loop();
 
@@ -2456,6 +2457,10 @@ impl ZTermGuiApp {
                                 ui.checkbox(&mut self.settings_draft.mouse_mode, "");
                                 ui.end_row();
 
+                                ui.label(tr.x11_forward_label);
+                                ui.checkbox(&mut self.settings_draft.x11_forward, "");
+                                ui.end_row();
+
                                 ui.label(tr.minimal_bar_label);
                                 ui.checkbox(&mut self.settings_draft.minimal_bar, "");
                                 ui.end_row();
@@ -2623,6 +2628,7 @@ impl ZTermGuiApp {
             let server_changed = self.settings_draft.server_url != self.config.server_url
                 || self.settings_draft.token != self.config.token;
             let theme_changed = self.settings_draft.theme != self.config.theme;
+            let x11_changed = self.settings_draft.x11_forward != self.config.x11_forward;
             let font_changed = self.settings_draft.font_family != self.config.font_family;
             let prev_pinned = self.config.sidebar_pinned;
             self.settings_draft
@@ -2655,6 +2661,13 @@ impl ZTermGuiApp {
                     rt.engine.set_theme(&self.config.theme);
                 }
                 self.apply_egui_visuals(ctx);
+            }
+            if x11_changed {
+                self.client.set_x11_forward(self.config.x11_forward);
+                if !server_changed {
+                    // Reconnect events so the server sees the new registration.
+                    self.client.start_events_loop();
+                }
             }
             if server_changed {
                 self.reset_and_reconnect_backend();

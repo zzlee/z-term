@@ -64,6 +64,10 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
   const instanceId = randomUUID();
 
   const sessions = new Map();
+  // Live X11 forwarding env (DISPLAY/XAUTHORITY) pushed by the server via
+  // the x11.env op. Deliberately not part of session snapshots: it is live
+  // state, recomputed on restore like the OSC title.
+  let x11Env = null;
   const connections = new Set();
   const subscribers = new Set();
   const pendingHistory = [];
@@ -216,7 +220,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       : session.shell.endsWith('bash') || session.shell.endsWith('zsh')
         ? ['-l']
         : []);
-    const env = { ...buildPtyEnv(session.id), ...(session.env ?? {}) };
+    const env = { ...buildPtyEnv(session.id), ...(x11Env ?? {}), ...(session.env ?? {}) };
     const ptyProcess = pty.spawn(session.shell, shellArgs, {
       name: 'xterm-256color',
       cols: session.cols,
@@ -519,6 +523,16 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       case 'subscribe':
         subscribers.add(socket);
         return reply({ ok: true, sessions: listSessions() });
+
+      case 'x11.env': {
+        if (managed) return reply({ ok: false, error: 'x11.env is a server operation' });
+        const env = msg.env === null ? null : validEnvMap(msg.env);
+        if (env === null && msg.env !== null) {
+          return reply({ ok: false, code: 'INVALID_ENV', error: 'Invalid x11 env map' });
+        }
+        x11Env = env && Object.keys(env).length > 0 ? env : null;
+        return reply({ ok: true, x11Env });
+      }
 
       case 'review': {
         if (managed) return reply({ ok: false, error: 'Use the review operation for human decisions' });

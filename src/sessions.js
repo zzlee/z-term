@@ -67,8 +67,9 @@ function clampDimension(value, min, max, fallback) {
  * and attached WebSocket clients.
  */
 export class SessionManager extends EventEmitter {
-  constructor({ defaultCwd, tmux, restoreTmux, tmuxPrefix = 'zterm-', tmuxStatus = false } = {}) {
+  constructor({ defaultCwd, tmux, restoreTmux, tmuxPrefix = 'zterm-', tmuxStatus = false, x11EnvProvider = null } = {}) {
     super();
+    this.x11EnvProvider = x11EnvProvider;
     this.sessions = new Map();
     this.nextIndex = 1;
     this.defaultCwd = defaultCwd || process.env.HOME || os.homedir() || process.cwd();
@@ -293,7 +294,8 @@ export class SessionManager extends EventEmitter {
   }
 
   _buildPtyEnv(sessionId) {
-    return buildPtyEnv(sessionId);
+    const x11Env = this.x11EnvProvider ? this.x11EnvProvider() : null;
+    return { ...buildPtyEnv(sessionId), ...(x11Env ?? {}) };
   }
 
   _bindPtyEvents(session, ptyProcess) {

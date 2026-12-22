@@ -6,6 +6,7 @@ A Termux-inspired terminal manager backed by real interactive PTY sessions (`nod
 
 - **Web-Native PTY Persistence (`z-termd`)**: Full VT100/ANSI, 256-color, truecolor, `vim`, `htop`, and interactive shells. New sessions run directly in the standalone `z-termd` PTY daemon (`~/.local/state/z-term/daemon.sock`) with a scrollback ring capped at 524,288 UTF-16 code units (`seq` / `scrollbackStartSeq` delta replay), keeping `xterm.js` in its native `normal` buffer for smooth touch inertia scrolling and left-drag mouse selection even across `z-term` server restarts (existing legacy `zterm-*` `tmux` sessions are still discovered; opt into `z-termd` disablement with `ZTERM_DAEMON=0` or legacy `tmux` creation with `ZTERM_TMUX=1`).
 - **Native Rust Desktop Client (`z-term-gui`)**: Zero-overhead GPU-rendered terminal (`eframe` + `alacritty_terminal`) for Ubuntu/Linux Wayland & X11 desktops connecting to local or remote `z-term` servers with full WebUI feature parity, native Wayland/X11 clipboard image & file upload, OSC 52 clipboard sync, and CJK + IME preedit alignment.
+- **X11 Forwarding (`ssh -X` style, opt-in)**: With `ZTERM_X11_FORWARD=1` on the server and X11 forwarding enabled in the desktop client's settings, sessions get a proxy `DISPLAY` (`localhost:10.0`) and GUI programs open their windows on the desktop client's screen, relayed over the existing WebSocket connection. See [X11 Forwarding](#x11-forwarding-ssh--x-style) below.
 - **z-tasks MCP**: Create and operate managed PTY sessions over local stdio while watching them in either z-term client.
 - **Termux Left Navigation Drawer**: Slide-out drawer (or swipe from left edge on touch devices) to view, switch, rename, close, or spawn new `Session` and `Failsafe` (`/bin/sh`) terminals.
 - **Termux Extra Keys Bar**: Iconic 2-row virtual key bar (`ESC`, `/`, `-`, `HOME`, `↑`, `END`, `PGUP`, `TAB`, `CTRL`, `ALT`, `←`, `↓`, `→`, `PGDN`) with sticky single-tap (`armed`) and double-tap / long-press (`locked`) `CTRL` and `ALT` modifiers, plus `Coding / Vim` and `Compact` layouts.
@@ -201,6 +202,41 @@ z-term-gui --url https://your-server.ts.net:7681 --token my-secret
 | Toggle sidebar / Pure mode / Extra Keys | `Ctrl+B` / `Ctrl+Shift+M` / `Ctrl+Shift+K` |
 | Zoom In / Out / Reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Scroll PageUp / PageDown / Top / Bottom | `Shift+PageUp` / `PageDown` / `Home` / `End` |
+
+### X11 Forwarding (`ssh -X` style)
+
+GUI programs in a session normally cannot open a window: `z-termd` is a
+service with no graphical session, and on a headless server there is no
+display at all. X11 forwarding works like `ssh -X`:
+
+1. On the server, enable it and restart z-term (daemon included, since new
+   sessions need the injected `DISPLAY`):
+   ```bash
+   ZTERM_X11_FORWARD=1 z-term update   # persists in ~/.local/share/z-term/env
+   ```
+   The server listens on a loopback proxy display (`localhost:10.0`,
+   change the starting number with `ZTERM_X11_DISPLAY`), generates a fake
+   `MIT-MAGIC-COOKIE-1`, and injects `DISPLAY`/`XAUTHORITY` into new
+   sessions. Existing sessions are unaffected; open a new one.
+2. In `z-term-gui` settings, enable **X11 forwarding**. The client registers
+   with the server; when a GUI program connects to the proxy display, the
+   client verifies the fake cookie, swaps in its real local cookie, and
+   relays the X protocol to its local X server. The window appears on the
+   desktop client's screen.
+
+Notes and limits, same as `ssh -X`:
+
+- Only the Rust desktop client can relay (a browser cannot reach the local
+  X socket). With no client connected, GUI programs fail fast.
+- Closing the desktop client breaks the X connections, so GUI programs
+  usually exit; the terminal session itself is unaffected.
+- X11 only: Wayland-native programs must use their X11 backend
+  (e.g. `QT_QPA_PLATFORM=xcb`, `GDK_BACKEND=x11`).
+- This is a trusted channel (like `ssh -Y`): programs in server sessions
+  get full access to the desktop client's X server. That is why both sides
+  are opt-in.
+- `GET /api/health` reports `x11Forward`, `x11Display`, and
+  `x11ClientConnected` for diagnostics.
 
 ## CLI Options
 

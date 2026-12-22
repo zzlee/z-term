@@ -17,6 +17,7 @@ import { WebSocketServer } from 'ws';
 import { DaemonClient } from './src/daemon-client.js';
 import { SessionManager, resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { loadSessionSnapshot } from './src/session-snapshot.js';
+import { X11ForwardManager } from './src/x11-forward.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -173,6 +174,8 @@ export function createAppServer({
   uploadDir,
   uploadTtlMs,
   allowShutdownExit = false,
+  x11Forward,
+  x11DisplayStart,
 } = {}) {
   const app = express();
   const server = http.createServer(app);
@@ -180,12 +183,42 @@ export function createAppServer({
   const daemonClient = useDaemon
     ? new DaemonClient({ socketPath: daemonSocket, autoSpawn: autoSpawnDaemon, defaultCwd })
     : null;
+
+  // X11 forwarding (ssh -X style): opt-in via ZTERM_X11_FORWARD=1.
+  const x11Enabled = x11Forward !== undefined ? Boolean(x11Forward) : process.env.ZTERM_X11_FORWARD === '1';
+  let x11 = null;
+  if (x11Enabled) {
+    const stateDir = daemonClient
+      ? path.dirname(daemonClient.socketPath)
+      : process.env.ZTERM_STATE_DIR || os.tmpdir();
+    const displayStart = x11DisplayStart
+      ?? Number.parseInt(process.env.ZTERM_X11_DISPLAY || '10', 10);
+    x11 = new X11ForwardManager({
+      displayStart: Number.isFinite(displayStart) && displayStart > 0 ? displayStart : 10,
+      xauthorityPath: path.join(stateDir, 'xauthority-x11'),
+    });
+    const pushX11EnvToDaemon = () => {
+      if (daemonClient && x11.env) {
+        daemonClient.request({ op: 'x11.env', env: x11.env }).catch(() => {
+          // Daemon may be an older version or not up yet; retried on reconnect.
+        });
+      }
+    };
+    if (daemonClient) {
+      daemonClient.on('connected', pushX11EnvToDaemon);
+    }
+    x11.start()
+      .then(pushX11EnvToDaemon)
+      .catch((err) => console.warn('[x11] forwarding disabled:', err.message));
+  }
+
   const manager = new SessionManager({
     defaultCwd,
     tmux: tmux ?? false,
     restoreTmux: tmux !== false,
     tmuxPrefix,
     tmuxStatus,
+    x11EnvProvider: x11 ? () => x11.env : null,
   });
   const eventClients = new Set();
 
@@ -304,6 +337,9 @@ export function createAppServer({
       authRequired: Boolean(token),
       daemonEnabled: Boolean(daemonClient),
       tmuxEnabled: manager.tmuxEnabled,
+      x11Forward: Boolean(x11?.display),
+      x11Display: x11?.display ?? null,
+      x11ClientConnected: Boolean(x11?.clientConnected),
     });
   });
 
@@ -511,6 +547,13 @@ export function createAppServer({
     },
   });
   const eventsWss = new WebSocketServer({ noServer: true });
+  const x11Wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: {
+      threshold: 1024,
+      zlibDeflateOptions: { level: 1 },
+    },
+  });
 
   function broadcastSessionsUpdate() {
     if (eventClients.size === 0) return;
@@ -637,9 +680,34 @@ export function createAppServer({
     if (ws.readyState === ws.OPEN) {
       ws.send(JSON.stringify({ type: 'sessions', sessions: listAllSessions() }));
     }
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (msg?.type === 'x11Register' && x11) {
+        // Desktop client offers to relay X11 connections to its local display.
+        x11.start()
+          .then(() => {
+            if (ws.readyState === ws.OPEN) {
+              ws.send(JSON.stringify(x11.registerForwarder(ws)));
+            }
+          })
+          .catch(() => {});
+      }
+    });
     ws.on('close', () => {
       eventClients.delete(ws);
+      x11?.unregisterForwarder(ws);
     });
+  });
+
+  x11Wss.on('connection', (ws, _req, channelId) => {
+    if (!x11 || !x11.attachChannel(channelId, ws)) {
+      ws.close(4004, 'X11 channel not found');
+    }
   });
 
   server.on('upgrade', async (req, socket, head) => {
@@ -668,6 +736,15 @@ export function createAppServer({
     if (pathname === '/ws/events') {
       eventsWss.handleUpgrade(req, socket, head, (ws) => {
         eventsWss.emit('connection', ws, req);
+      });
+      return;
+    }
+
+    const x11Match = pathname.match(/^\/ws\/x11\/([^/]+)$/);
+    if (x11Match) {
+      const channelId = decodeURIComponent(x11Match[1]);
+      x11Wss.handleUpgrade(req, socket, head, (ws) => {
+        x11Wss.emit('connection', ws, req, channelId);
       });
       return;
     }
@@ -716,13 +793,15 @@ export function createAppServer({
       }
     }
     eventClients.clear();
+    x11?.close();
     termWss.close();
     eventsWss.close();
+    x11Wss.close();
     server.closeAllConnections?.();
     return new Promise((resolve) => server.close(resolve));
   };
 
-  return { app, server, manager, closeAll };
+  return { app, server, manager, closeAll, x11Forward: x11 };
 }
 
 function isMainModule() {
