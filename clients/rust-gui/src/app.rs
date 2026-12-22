@@ -1790,7 +1790,7 @@ impl ZTermGuiApp {
                                                 .on_hover_text(tr.rename)
                                                 .clicked()
                                             {
-                                                rename_req = Some((s.id.clone(), s.name.clone()));
+                                                rename_req = Some((s.id.clone(), display_session_name(s, tr)));
                                             }
                                             if !s.alive
                                                 && chrome_small_button(ui, "↻")

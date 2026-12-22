@@ -12,6 +12,7 @@ import { decideReview, isPendingReview } from './src/reviews.js';
 import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { HISTORY_VERSION, listSessionHistory, openSessionHistory, sessionHistoryEvent } from './src/session-history.js';
 import { SNAPSHOT_VERSION, loadSessionSnapshot, saveSessionSnapshot, snapshotPathFor } from './src/session-snapshot.js';
+import { OscTitleParser, OscTitleTracker } from './src/osc-title.js';
 import { ScrollbackBuffer } from './src/scrollback.js';
 import { TerminalSnapshot } from './src/terminal-snapshot.js';
 
@@ -114,6 +115,8 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       id: session.id,
       index: session.index,
       name: session.name,
+      oscTitle: session.oscTitle ?? null,
+      customName: Boolean(session.customName),
       managed: session.managed,
       taskId: session.taskId,
       requestId: session.requestId,
@@ -229,6 +232,9 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
     ptyProcess.onData((data) => {
       if (session.pty !== ptyProcess) return;
       session.lastActivityAt = Date.now();
+      for (const title of session.oscParser.feed(data)) {
+        session.oscTracker.offer(title);
+      }
       recordOutput(session, data);
       queueSessionOutput(session, data);
     });
@@ -247,6 +253,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
         session.signal = null;
         session.snapshot?.dispose();
         session.snapshot = null;
+        session.oscTracker.dispose();
         broadcastEvent({
           event: 'exit',
           sessionId: session.id,
@@ -298,12 +305,24 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       throw new Error('cwd must be an absolute path to an existing directory');
     }
     const trimmedName = typeof name === 'string' ? name.trim().slice(0, 48) : '';
-    const displayName = trimmedName || (failsafe ? `Failsafe ${index}` : `Session ${index}`);
+    const defaultName = failsafe ? `Failsafe ${index}` : `Session ${index}`;
+    const displayName = trimmedName || defaultName;
+    // Only a human-chosen name locks the sidebar title against OSC updates.
+    // Managed (dispatcher) names do not lock: the worker's OSC title is the
+    // progress signal. Legacy snapshots without customName: a personal
+    // session whose name differs from the default was renamed by a human.
+    const customName = typeof restoreEntry?.customName === 'boolean'
+      ? restoreEntry.customName
+      : restoreEntry
+        ? !managed && displayName !== defaultName
+        : !managed && Boolean(trimmedName);
 
     const session = {
       id,
       index,
       name: displayName,
+      oscTitle: null,
+      customName,
       managed,
       taskId: managed ? taskId : undefined,
       requestId: managed ? requestId : undefined,
@@ -335,7 +354,15 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       outputFlushTimer: null,
       lastBroadcastAt: 0,
       pty: null,
+      oscParser: new OscTitleParser(),
+      oscTracker: null,
     };
+    session.oscTracker = new OscTitleTracker((title) => {
+      if (session.oscTitle === title) return;
+      session.oscTitle = title;
+      broadcastEvent({ event: 'meta', sessionId: session.id, session: serializeSession(session) });
+      broadcastSessionsChanged();
+    });
 
     if (restoreEntry?.review) session.review = restoreEntry.review;
     try {
@@ -393,6 +420,10 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       id: session.id,
       index: session.index,
       name: session.name,
+      // oscTitle is deliberately not persisted: it is live PTY state and
+      // the program re-announces it after restore. customName persists so
+      // a human rename keeps locking the title across restarts.
+      customName: Boolean(session.customName),
       managed: session.managed,
       taskId: session.taskId ?? null,
       requestId: session.requestId ?? null,
@@ -664,6 +695,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
             }
           }
           session.name = trimmed;
+          if (!managed) session.customName = true;
           const serialized = serializeSession(session);
           broadcastEvent({ event: 'meta', sessionId: session.id, session: serialized });
           broadcastSessionsChanged();
@@ -737,6 +769,9 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
         const wasAlive = session.alive;
         flushSessionOutput(session);
         stopSessionPty(session);
+        session.oscTitle = null;
+        session.oscParser.reset();
+        session.oscTracker.reset();
         const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
         recordOutput(session, notice);
         broadcastEvent({
@@ -777,6 +812,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
         session.pendingOutput = '';
         session.snapshot?.dispose();
         session.snapshot = null;
+        session.oscTracker.dispose();
         stopSessionPty(session);
         sessions.delete(msg.sessionId);
         broadcastSessionsChanged();

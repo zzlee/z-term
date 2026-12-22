@@ -8,6 +8,10 @@ pub struct SessionInfo {
     pub index: u32,
     pub name: String,
     #[serde(default)]
+    pub osc_title: Option<String>,
+    #[serde(default)]
+    pub custom_name: bool,
+    #[serde(default)]
     pub managed: bool,
     #[serde(default)]
     pub dispatcher: Option<Dispatcher>,

@@ -1351,7 +1351,7 @@ class ZTermApp {
     const key = JSON.stringify([
       this.settings.language, this.activeSessionId, this.settings.collapsedGroups,
       this.sessions.map((s) => [
-        s.id, s.index, s.name, s.alive, s.tmux, s.managed, s.processTitle, s.cols, s.rows,
+        s.id, s.index, s.name, s.oscTitle, s.customName, s.alive, s.tmux, s.managed, s.processTitle, s.cols, s.rows,
         s.exitCode, s.review?.id, s.dispatcher,
       ]),
     ]);
@@ -3039,7 +3039,7 @@ class ZTermApp {
 
   openRenameModal(session) {
     this.renameTargetId = session.id;
-    this.el.renameInput.value = session.name;
+    this.el.renameInput.value = displaySessionName(session, this.t());
     this.el.renameModal.classList.remove('hidden');
     this.el.renameInput.focus();
     this.el.renameInput.select();

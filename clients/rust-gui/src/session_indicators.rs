@@ -139,8 +139,20 @@ pub fn parse_managed_task_state(name: &str, managed: bool) -> Option<TaskState> 
     }
 }
 
+/// Sidebar title priority: human rename (custom_name) > OSC title > name.
+pub fn effective_session_name(session: &SessionInfo) -> &str {
+    if !session.custom_name {
+        if let Some(title) = session.osc_title.as_deref() {
+            if !title.is_empty() {
+                return title;
+            }
+        }
+    }
+    &session.name
+}
+
 pub fn session_task_state(session: &SessionInfo) -> Option<TaskState> {
-    let state = parse_managed_task_state(&session.name, session.managed)?;
+    let state = parse_managed_task_state(effective_session_name(session), session.managed)?;
     if state == TaskState::Review {
         if let Some(review) = &session.review {
             return Some(review.result.into());
@@ -150,12 +162,13 @@ pub fn session_task_state(session: &SessionInfo) -> Option<TaskState> {
 }
 
 pub fn display_session_name(session: &SessionInfo, tr: &Strings) -> String {
+    let name = effective_session_name(session);
     match session_task_state(session) {
         Some(state @ (TaskState::Accepted | TaskState::NeedsChanges)) => {
-            let suffix = session.name.split_once(']').map_or("", |(_, suffix)| suffix);
+            let suffix = name.split_once(']').map_or("", |(_, suffix)| suffix);
             format!("[{}]{suffix}", state.label(tr))
         }
-        _ => session.name.clone(),
+        _ => name.to_string(),
     }
 }
 
@@ -368,6 +381,8 @@ mod tests {
             id: "s1".to_string(),
             index: 1,
             name: name.to_string(),
+            osc_title: None,
+            custom_name: false,
             managed,
             dispatcher: None,
             review_pending: false,

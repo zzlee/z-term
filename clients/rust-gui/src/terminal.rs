@@ -715,6 +715,8 @@ mod tests {
             dispatcher: None,
             review_pending: false,
             review: None,
+            osc_title: None,
+            custom_name: false,
             client_count: 1,
         }
     }

@@ -33,18 +33,27 @@ export function formatTaskStateLabel(taskState, tr) {
     : `${localized} (${taskState.status})`;
 }
 
+export function effectiveSessionName(session) {
+  if (!session) return '';
+  if (!session.customName && typeof session.oscTitle === 'string' && session.oscTitle) {
+    return session.oscTitle;
+  }
+  return session.name;
+}
+
 function sessionTaskState(session) {
-  const state = parseManagedTaskState(session?.name, session?.managed);
+  const state = parseManagedTaskState(effectiveSessionName(session), session?.managed);
   return state?.key === 'review' && session.review
     ? TASK_STATE_BY_STATUS[session.review.result === 'accepted' ? '已驗收' : '需要調整']
     : state;
 }
 
 export function displaySessionName(session, tr) {
+  const name = effectiveSessionName(session);
   const displayed = sessionTaskState(session);
-  if (displayed?.key !== 'accepted' && displayed?.key !== 'needsChanges') return session.name;
+  if (displayed?.key !== 'accepted' && displayed?.key !== 'needsChanges') return name;
   const label = tr?.taskStates?.[displayed.key] || displayed.status;
-  return session.name.replace(LEADING_TASK_STATUS_RE, () => `[${label}]`);
+  return name.replace(LEADING_TASK_STATUS_RE, () => `[${label}]`);
 }
 
 export function formatPtyMeta(session, tr) {

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import pty from 'node-pty';
+import { OscTitleParser, OscTitleTracker } from './osc-title.js';
 import { buildPtyEnv } from './pty-env.js';
 import { ScrollbackBuffer } from './scrollback.js';
 
@@ -137,10 +138,24 @@ export class SessionManager extends EventEmitter {
         pty: null,
         clients: new Set(),
         _detaching: false,
+        oscTitle: null,
+        customName: Boolean((customName || '').trim()),
+        oscParser: new OscTitleParser(),
+        oscTracker: null,
       };
+      this._attachOscTracker(session);
 
       this.sessions.set(tmuxName, session);
     }
+  }
+
+  _attachOscTracker(session) {
+    session.oscTracker = new OscTitleTracker((title) => {
+      if (session.oscTitle === title) return;
+      session.oscTitle = title;
+      this._broadcastToSession(session, { type: 'meta', session: this.serializeSession(session) });
+      this.emit('sessions-changed', this.listSessions());
+    });
   }
 
   /**
@@ -168,6 +183,8 @@ export class SessionManager extends EventEmitter {
       id,
       index,
       name: displayName,
+      oscTitle: null,
+      customName: Boolean(trimmedName),
       shell,
       failsafe: Boolean(failsafe),
       tmux: useTmux,
@@ -186,7 +203,10 @@ export class SessionManager extends EventEmitter {
       clients: new Set(),
       _detaching: false,
       customArgs: Array.isArray(args) ? args : null,
+      oscParser: new OscTitleParser(),
+      oscTracker: null,
     };
+    this._attachOscTracker(session);
 
     this._spawnSessionPty(session);
 
@@ -279,6 +299,9 @@ export class SessionManager extends EventEmitter {
   _bindPtyEvents(session, ptyProcess) {
     ptyProcess.onData((data) => {
       session.lastActivityAt = Date.now();
+      for (const title of session.oscParser.feed(data)) {
+        session.oscTracker.offer(title);
+      }
       session.scrollback.append(data);
       this._broadcastToSession(session, { type: 'output', data });
     });
@@ -427,6 +450,7 @@ export class SessionManager extends EventEmitter {
       id: session.id,
       index: session.index,
       name: session.name,
+      customName: Boolean(session.customName),
       managed: false,
       tmuxName: session.tmuxName,
       lastCommand: session.tmuxCommand || null,
@@ -487,6 +511,8 @@ export class SessionManager extends EventEmitter {
       id: session.id,
       index: session.index,
       name: session.name,
+      oscTitle: session.oscTitle ?? null,
+      customName: Boolean(session.customName),
       shell: session.shell,
       failsafe: session.failsafe,
       tmux: session.tmux,
@@ -526,6 +552,7 @@ export class SessionManager extends EventEmitter {
     const trimmed = typeof name === 'string' ? name.trim().slice(0, 48) : '';
     if (!trimmed) return this.serializeSession(session);
     session.name = trimmed;
+    session.customName = true;
 
     if (session.tmux && this.tmuxBinary && session.alive) {
       try {
@@ -657,6 +684,9 @@ export class SessionManager extends EventEmitter {
         // Already exited
       }
     }
+    session.oscTitle = null;
+    session.oscParser.reset();
+    session.oscTracker.reset();
     const notice = `\r\n\x1b[90m[Session restarted]\x1b[0m\r\n`;
     session.scrollback.append(notice);
     this._broadcastToSession(session, { type: 'output', data: notice });
@@ -674,6 +704,7 @@ export class SessionManager extends EventEmitter {
     const session = this.sessions.get(id);
     if (!session) return false;
     session._detaching = true;
+    session.oscTracker.dispose();
     if (session.pty) {
       try {
         session.pty.kill();

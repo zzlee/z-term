@@ -1,4 +1,4 @@
-import { parseManagedTaskState } from './session-indicators.js';
+import { effectiveSessionName, parseManagedTaskState } from './session-indicators.js';
 
 export const UNGROUPED = 'ungrouped';
 
@@ -27,7 +27,7 @@ export function groupSessions(sessions) {
     const group = groups.get(key);
     group.sessions.push(session);
     if (session.dispatcher?.label) group.label = session.dispatcher.label;
-    const state = parseManagedTaskState(session.name, true)?.key;
+    const state = parseManagedTaskState(effectiveSessionName(session), true)?.key;
     if (state === 'review' && !session.review) group.review++;
     if (state === 'waiting') group.waiting++;
   }
