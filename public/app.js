@@ -284,6 +284,9 @@ class ZTermApp {
       shutdownBtn: document.getElementById('shutdown-btn'),
       extraKeys: document.getElementById('extra-keys'),
       terminalContainer: document.getElementById('terminal-container'),
+      emptyState: document.getElementById('empty-state'),
+      emptyStateText: document.getElementById('empty-state-text'),
+      emptyStateNewBtn: document.getElementById('empty-state-new-btn'),
       reviewStrip: document.getElementById('review-strip'),
       reviewControls: document.getElementById('review-controls'),
       reviewFeedback: document.getElementById('review-feedback'),
@@ -404,6 +407,8 @@ class ZTermApp {
     this.el.drawerKeyboardBtn.textContent = tr.keyboardBtn;
     this.el.drawerSettingsBtn.textContent = tr.settingsBtn;
     this.el.newSessionBtn.textContent = tr.newSessionBtn;
+    if (this.el.emptyStateText) this.el.emptyStateText.textContent = tr.noSessionsHint;
+    if (this.el.emptyStateNewBtn) this.el.emptyStateNewBtn.textContent = `+ ${tr.newSessionBtn}`;
     this.el.newFailsafeBtn.textContent = tr.failsafeBtn;
     if (this.el.snapshotBtn) { this.el.snapshotBtn.textContent = tr.snapshotBtn; this.el.snapshotBtn.title = tr.snapshotTitle; }
     if (this.el.restoreBtn) { this.el.restoreBtn.textContent = tr.restoreBtn; this.el.restoreBtn.title = tr.restoreTitle; }
@@ -599,7 +604,9 @@ class ZTermApp {
       this.sessions = data.sessions || [];
       this._bootstrapped = true;
       if (this.sessions.length === 0) {
-        await this.createSession({ failsafe: false, silent: true });
+        this.activeSessionId = null;
+        this.renderSessionList();
+        this.updateActiveHeader();
       } else {
         this.renderSessionList();
         this.switchSession(this.sessions[0].id);
@@ -673,12 +680,6 @@ class ZTermApp {
       this.activeSessionId = null;
       this.el.activeSessionLabel.textContent = this.t().noSessions;
       this.el.activeProcessBadge.textContent = '-';
-      if (this._bootstrapped && !this._creatingFallbackSession) {
-        this._creatingFallbackSession = true;
-        this.createSession({ failsafe: false, silent: true }).finally(() => {
-          this._creatingFallbackSession = false;
-        });
-      }
     }
 
     this.renderSessionList();
@@ -752,7 +753,9 @@ class ZTermApp {
         this.disposeRuntime(id, rt);
       }
       if (this.sessions.length === 0) {
-        await this.createSession({ failsafe: false, silent: true });
+        this.activeSessionId = null;
+        this.el.activeSessionLabel.textContent = this.t().noSessions;
+        this.el.activeProcessBadge.textContent = '-';
       } else if (this.activeSessionId === id) {
         this.switchSession(this.sessions[0].id);
       }
@@ -1250,10 +1253,21 @@ class ZTermApp {
     this.showToast(next.name);
   }
 
+  updateEmptyState() {
+    const show = Boolean(this._bootstrapped && this.sessions.length === 0);
+    this.el.emptyState?.classList.toggle('hidden', !show);
+  }
+
   updateActiveHeader() {
     const active = this.sessions.find((s) => s.id === this.activeSessionId);
     this.updateReviewStrip(active);
+    this.updateEmptyState();
     if (!active) {
+      if (this.sessions.length === 0) {
+        this.el.activeSessionLabel.textContent = this.t().noSessions;
+        this.el.activeProcessBadge.textContent = '-';
+        document.title = 'z-term';
+      }
       this.updateExitedBanner();
       return;
     }
@@ -3114,6 +3128,7 @@ class ZTermApp {
     }
 
     this.el.newSessionBtn.addEventListener('click', () => this.createSession({ failsafe: false }));
+    this.el.emptyStateNewBtn?.addEventListener('click', () => this.createSession({ failsafe: false }));
     this.el.newFailsafeBtn.addEventListener('click', () => this.createSession({ failsafe: true }));
     this.el.drawerKeyboardBtn.addEventListener('click', () => {
       this.toggleExtraKeys();

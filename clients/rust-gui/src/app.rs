@@ -521,8 +521,6 @@ impl ZTermGuiApp {
 
                     if self.sessions.is_empty() {
                         self.active_session_id = None;
-                        self.client
-                            .create_session(false, self.last_dims.0, self.last_dims.1);
                     } else if self
                         .active_session_id
                         .as_deref()
@@ -580,8 +578,6 @@ impl ZTermGuiApp {
                             self.switch_session(ctx, next_id);
                         } else {
                             self.active_session_id = None;
-                            self.client
-                                .create_session(false, self.last_dims.0, self.last_dims.1);
                         }
                     }
                 }
@@ -1233,6 +1229,7 @@ impl ZTermGuiApp {
         self.client.shutdown_all();
         self.runtimes.clear();
         self.sessions.clear();
+        self.bootstrapped = false;
         self.active_session_id = None;
         self.review_feedback.clear();
         self.review_requests.clear();
@@ -2826,15 +2823,32 @@ impl eframe::App for ZTermGuiApp {
         let mut scroll_bottom = false;
         let mut restart_sid: Option<String> = None;
         let mut kill_sid: Option<String> = None;
+        let mut want_new_session = false;
         let mut ctx_action: Option<ContextAction> = None;
 
         egui::CentralPanel::default()
             .frame(center_frame)
             .show(ctx, |ui| {
                 let Some(sid) = self.active_session_id.clone() else {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(RichText::new(tr.connecting_backend).color(p.ui_muted));
-                    });
+                    if self.bootstrapped && self.sessions.is_empty() {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(tr.no_sessions_hint)
+                                        .size(15.0)
+                                        .color(p.ui_muted),
+                                );
+                                ui.add_space(12.0);
+                                if chrome_button(ui, tr.new_session).clicked() {
+                                    want_new_session = true;
+                                }
+                            });
+                        });
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new(tr.connecting_backend).color(p.ui_muted));
+                        });
+                    }
                     return;
                 };
 
@@ -3042,6 +3056,10 @@ impl eframe::App for ZTermGuiApp {
         }
         if let Some(id) = kill_sid {
             self.client.kill_session(id);
+        }
+        if want_new_session {
+            self.client
+                .create_session(false, self.last_dims.0, self.last_dims.1);
         }
 
         // Toast HUD pill
