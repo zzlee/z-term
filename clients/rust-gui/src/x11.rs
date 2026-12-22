@@ -57,6 +57,9 @@ pub fn cookie_from_xauthority(data: &[u8], display_number: u32) -> Option<Vec<u8
         *off += len;
         Some(bytes.to_vec())
     };
+    // Mutter's XWayland auth file stores an empty display number, so accept
+    // that as a lower-priority match after exact-number entries.
+    let mut empty_number: Option<Vec<u8>> = None;
     while off < data.len() {
         let family = read_u16(data, &mut off)?;
         let _address = read_field(data, &mut off)?;
@@ -72,9 +75,11 @@ pub fn cookie_from_xauthority(data: &[u8], display_number: u32) -> Option<Vec<u8
             } else {
                 return Some(value);
             }
+        } else if number.is_empty() && empty_number.is_none() {
+            empty_number = Some(value);
         }
     }
-    wild
+    wild.or(empty_number)
 }
 
 /// Read the real local cookie for a display, if one exists. Local unix-socket
@@ -354,5 +359,12 @@ mod tests {
         assert_eq!(cookie_from_xauthority(&data, 0), Some(vec![2; 16]));
         assert_eq!(cookie_from_xauthority(&data, 1), Some(vec![3; 16]));
         assert_eq!(cookie_from_xauthority(&data, 2), None);
+        // Mutter XWayland auth files use an empty display number.
+        let mutter = entry(256, "", &[4; 16]);
+        assert_eq!(cookie_from_xauthority(&mutter, 0), Some(vec![4; 16]));
+        // An exact-number entry still wins over an empty-number one.
+        let mut both = entry(256, "", &[4; 16]);
+        both.extend_from_slice(&entry(FAMILY_WILD, "0", &[1; 16]));
+        assert_eq!(cookie_from_xauthority(&both, 0), Some(vec![1; 16]));
     }
 }
