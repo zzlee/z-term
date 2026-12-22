@@ -142,6 +142,7 @@ export class DaemonClient extends EventEmitter {
             });
           }
           settled = true;
+          this.emit('connected');
           resolve();
         } catch (err) {
           settled = true;

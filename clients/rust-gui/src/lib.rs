@@ -12,3 +12,4 @@ mod session_groups;
 pub mod session_indicators;
 pub mod terminal;
 pub mod themes;
+pub mod x11;

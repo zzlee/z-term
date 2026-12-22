@@ -141,6 +141,21 @@ pub struct RenameBody {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EventsServerMsg {
     Sessions { sessions: Vec<SessionInfo> },
+    X11Registered {
+        #[serde(default)]
+        display: Option<String>,
+        #[serde(default)]
+        cookie: Option<String>,
+    },
+    X11Open {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EventsClientMsg {
+    X11Register,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -263,6 +278,24 @@ pub fn ws_events_url(base: &str, token: &str) -> Result<String, url::ParseError>
     Ok(u.to_string())
 }
 
+pub fn ws_x11_url(base: &str, channel_id: &str, token: &str) -> Result<String, url::ParseError> {
+    let mut u = normalize_base_url(base)?;
+    let ws_scheme = match u.scheme() {
+        "https" | "wss" => "wss",
+        _ => "ws",
+    };
+    let _ = u.set_scheme(ws_scheme);
+    u.path_segments_mut()
+        .map_err(|_| url::ParseError::RelativeUrlWithoutBase)?
+        .clear()
+        .extend(["ws", "x11", channel_id]);
+    u.set_query(None);
+    if !token.is_empty() {
+        u.query_pairs_mut().append_pair("token", token);
+    }
+    Ok(u.to_string())
+}
+
 pub fn ws_term_url(
     base: &str,
     session_id: &str,
@@ -366,6 +399,34 @@ mod tests {
             }
             _ => panic!("expected exit"),
         }
+    }
+
+    #[test]
+    fn x11_event_messages_use_camel_case_type_tags() {
+        assert_eq!(
+            serde_json::to_string(&EventsClientMsg::X11Register).unwrap(),
+            r#"{"type":"x11Register"}"#
+        );
+        match serde_json::from_str::<EventsServerMsg>(
+            r#"{"type":"x11Registered","display":"localhost:10.0","cookie":"aabb"}"#,
+        )
+        .unwrap()
+        {
+            EventsServerMsg::X11Registered { display, cookie } => {
+                assert_eq!(display.as_deref(), Some("localhost:10.0"));
+                assert_eq!(cookie.as_deref(), Some("aabb"));
+            }
+            _ => panic!("expected x11Registered"),
+        }
+        match serde_json::from_str::<EventsServerMsg>(r#"{"type":"x11Open","id":"abc"}"#).unwrap()
+        {
+            EventsServerMsg::X11Open { id } => assert_eq!(id, "abc"),
+            _ => panic!("expected x11Open"),
+        }
+        assert_eq!(
+            ws_x11_url("https://demo.ts.net:7681", "abc", "tok").unwrap(),
+            "wss://demo.ts.net:7681/ws/x11/abc?token=tok"
+        );
     }
 
     #[test]

@@ -18,6 +18,8 @@ ZTERM_TOKEN="${ZTERM_TOKEN:-}"
 ZTERM_NO_START="${ZTERM_NO_START:-0}"
 ZTERM_NO_SYSTEMD="${ZTERM_NO_SYSTEMD:-0}"
 ZTERM_INSTALL_GUI="${ZTERM_INSTALL_GUI:-auto}"
+ZTERM_X11_FORWARD="${ZTERM_X11_FORWARD:-0}"
+ZTERM_X11_DISPLAY="${ZTERM_X11_DISPLAY:-10}"
 
 log() {
   printf '[z-term] %s\n' "$*"
@@ -266,6 +268,8 @@ ENV_FILE="$ZTERM_HOME/env"
   printf 'ZTERM_REF=%s\n' "$(sh_quote "$ZTERM_REF")"
   printf 'ZTERM_NO_SYSTEMD=%s\n' "$(sh_quote "$ZTERM_NO_SYSTEMD")"
   printf 'ZTERM_INSTALL_GUI=%s\n' "$(sh_quote "$ZTERM_INSTALL_GUI")"
+  printf 'ZTERM_X11_FORWARD=%s\n' "$(sh_quote "$ZTERM_X11_FORWARD")"
+  printf 'ZTERM_X11_DISPLAY=%s\n' "$(sh_quote "$ZTERM_X11_DISPLAY")"
 } >"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 

@@ -452,7 +452,10 @@ mod tests {
                 }]
             });
             let crate::protocol::EventsServerMsg::Sessions { sessions } =
-                serde_json::from_value(message).unwrap();
+                serde_json::from_value(message).unwrap()
+            else {
+                panic!("expected sessions message");
+            };
             stale.preserve_review(&sessions[0]);
             assert!(!stale.review_pending);
             assert_eq!(session_task_state(&stale), Some(state));

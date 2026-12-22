@@ -21,6 +21,8 @@ _orig_repo="${ZTERM_REPO-}"
 _orig_ref="${ZTERM_REF-}"
 _orig_no_systemd="${ZTERM_NO_SYSTEMD-}"
 _orig_install_gui="${ZTERM_INSTALL_GUI-}"
+_orig_x11_forward="${ZTERM_X11_FORWARD-}"
+_orig_x11_display="${ZTERM_X11_DISPLAY-}"
 
 if [ -f "$ZTERM_HOME/env" ]; then
   # shellcheck disable=SC1091
@@ -40,6 +42,8 @@ fi
 [ -n "$_orig_ref" ] && ZTERM_REF="$_orig_ref"
 [ -n "$_orig_no_systemd" ] && ZTERM_NO_SYSTEMD="$_orig_no_systemd"
 [ -n "$_orig_install_gui" ] && ZTERM_INSTALL_GUI="$_orig_install_gui"
+[ -n "$_orig_x11_forward" ] && ZTERM_X11_FORWARD="$_orig_x11_forward"
+[ -n "$_orig_x11_display" ] && ZTERM_X11_DISPLAY="$_orig_x11_display"
 
 ZTERM_APP_DIR="${ZTERM_APP_DIR:-$ZTERM_HOME/app}"
 ZTERM_BIN_DIR="${ZTERM_BIN_DIR:-$HOME/.local/bin}"
@@ -53,6 +57,8 @@ ZTERM_REPO="${ZTERM_REPO:-zzlee/z-term}"
 ZTERM_REF="${ZTERM_REF:-main}"
 ZTERM_NO_SYSTEMD="${ZTERM_NO_SYSTEMD:-0}"
 ZTERM_INSTALL_GUI="${ZTERM_INSTALL_GUI:-auto}"
+ZTERM_X11_FORWARD="${ZTERM_X11_FORWARD:-0}"
+ZTERM_X11_DISPLAY="${ZTERM_X11_DISPLAY:-10}"
 
 if [ -z "${ZTERM_NODE_BIN:-}" ]; then
   if [ -x "$ZTERM_HOME/runtime/envs/zterm/bin/node" ]; then
@@ -183,7 +189,7 @@ stop_daemon() {
 cmd_run() {
   ensure_node
   ensure_dirs
-  export ZTERM_DAEMON_SOCK ZTERM_UPLOAD_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN
+  export ZTERM_DAEMON_SOCK ZTERM_UPLOAD_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN ZTERM_X11_FORWARD ZTERM_X11_DISPLAY
   exec "$ZTERM_NODE_BIN" "$ZTERM_APP_DIR/server.js" --host "$ZTERM_HOST" --port "$ZTERM_PORT" "$@"
 }
 
@@ -419,7 +425,7 @@ cmd_update() {
     exit 1
   fi
   install_url="https://raw.githubusercontent.com/${ZTERM_REPO}/${ZTERM_REF}/install.sh"
-  export ZTERM_HOME ZTERM_BIN_DIR ZTERM_STATE_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN ZTERM_REPO ZTERM_REF ZTERM_NO_SYSTEMD ZTERM_INSTALL_GUI
+  export ZTERM_HOME ZTERM_BIN_DIR ZTERM_STATE_DIR ZTERM_HOST ZTERM_PORT ZTERM_TOKEN ZTERM_REPO ZTERM_REF ZTERM_NO_SYSTEMD ZTERM_INSTALL_GUI ZTERM_X11_FORWARD ZTERM_X11_DISPLAY
   curl -fsSL "$install_url" | sh
 }
 

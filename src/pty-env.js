@@ -44,6 +44,8 @@ export const STRIPPED_PTY_ENV_KEYS = new Set([
   'ZTERM_VERSION',
   'ZTERM_ARCHIVE',
   'ZTERM_LOCAL_DIR',
+  'ZTERM_X11_FORWARD',
+  'ZTERM_X11_DISPLAY',
 
   // Node / npm runner variables
   'NODE_ENV',
