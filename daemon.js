@@ -73,6 +73,14 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
   const pendingHistory = [];
   let appendHistory;
   let nextIndex = 1;
+  // True once this daemon instance has held any session. A fresh daemon
+  // (e.g. restarted by an update before restore ran) must not overwrite a
+  // previous snapshot with an empty one on shutdown.
+  let everHadSessions = false;
+  try {
+    const prior = loadSessionSnapshot(socketPath);
+    if (prior?.nextIndex > nextIndex) nextIndex = prior.nextIndex;
+  } catch { /* unreadable snapshot: restore will surface the error */ }
 
   function persistHistory(events = []) {
     try {
@@ -297,6 +305,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
   }
 
   function createSession(params, managed = false, restoreEntry = null) {
+    everHadSessions = true;
     const { name, cols = 80, rows = 24, cwd, failsafe = false, command, args, env, taskId, requestId, dispatcher } = params;
     const index = restoreEntry?.index ?? nextIndex++;
     if (index >= nextIndex) nextIndex = index + 1;
@@ -511,7 +520,10 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
     const op = managed ? msg.op.slice('managed.'.length) : msg.op;
     const session = sessions.get(msg.sessionId);
     const mutable = ['rename', 'write', 'resize', 'restart', 'kill'].includes(op);
-    if (session && session.managed !== managed && (mutable || managed)) {
+    // A human may remove an exited managed session (cleanup of a leftover
+    // placeholder); live managed sessions stay dispatcher-controlled.
+    const humanCleanup = !managed && op === 'kill' && session && !session.alive;
+    if (session && session.managed !== managed && (mutable || managed) && !humanCleanup) {
       return reply({ ok: false, code: 'SESSION_CONTROLLED', error: 'Session belongs to another controller' });
     }
 
@@ -914,7 +926,13 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
       // relaunch them after a machine shutdown or daemon restart.
       const previous = loadSessionSnapshot(socketPath);
       const foreign = (previous?.sessions ?? []).filter((e) => e.backend && e.backend !== 'z-termd');
-      saveSnapshot('daemon_shutdown', foreign);
+      if (sessions.size === 0 && !everHadSessions && (previous?.sessions.length ?? 0) > 0) {
+        // Fresh daemon that never held a session (update restart before
+        // restore): keep the previous snapshot instead of wiping it.
+        console.error('[session snapshot] Keeping previous snapshot; this daemon never held a session.');
+      } else {
+        saveSnapshot('daemon_shutdown', foreign);
+      }
     } catch (err) {
       console.error('[session snapshot] Failed to save on shutdown:', err.message);
     }

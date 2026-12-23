@@ -27,6 +27,13 @@ function syncDirectory(directory) {
  */
 export function saveSessionSnapshot(socketPath, snapshot) {
   const target = snapshotPathFor(socketPath);
+  // nextIndex must never regress, even if a fresh daemon saves first.
+  try {
+    const existing = loadSessionSnapshot(socketPath);
+    if (existing?.nextIndex > (snapshot.nextIndex ?? 0)) {
+      snapshot = { ...snapshot, nextIndex: existing.nextIndex };
+    }
+  } catch { /* unreadable existing snapshot: overwrite it */ }
   const directory = path.dirname(target);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporary = path.join(directory, `.${randomUUID()}.tmp`);

@@ -105,3 +105,50 @@ test('shutdown op snapshots then closes the daemon', { timeout: 20000 }, async (
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('fresh daemon shutdown does not wipe a previous snapshot', { timeout: 20000 }, async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-fresh-daemon-test-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const { loadSessionSnapshot, saveSessionSnapshot } = await import('../src/session-snapshot.js');
+  saveSessionSnapshot(socketPath, {
+    schemaVersion: 1, savedAt: new Date().toISOString(), instanceId: 'prior',
+    reason: 'daemon_shutdown', nextIndex: 65,
+    sessions: [{ backend: 'z-termd', id: 'd59-prior', index: 59, name: 'prior', managed: true, cwd: tmpDir, alive: true }],
+  });
+  // Simulate an update restart: a fresh daemon starts and stops before restore.
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  await daemon.closeDaemon();
+  const snapshot = loadSessionSnapshot(socketPath);
+  assert.equal(snapshot.sessions.length, 1);
+  assert.equal(snapshot.sessions[0].id, 'd59-prior');
+  assert.equal(snapshot.nextIndex, 65);
+  rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('human can kill an exited managed session but not a live one', { timeout: 20000 }, async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'z-term-managed-kill-test-'));
+  const socketPath = path.join(tmpDir, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: tmpDir });
+  const client = new DaemonClient({ socketPath, autoSpawn: false, subscribe: false });
+  try {
+    const exited = await client.request({
+      op: 'managed.create',
+      params: { requestId: 'req-kill-1', cwd: tmpDir, name: 'exited', command: '/bin/sh', args: ['-c', 'exit 0'] },
+    });
+    const live = await client.request({
+      op: 'managed.create',
+      params: { requestId: 'req-kill-2', cwd: tmpDir, name: 'live', command: '/bin/sh', args: ['-c', 'sleep 30'] },
+    });
+    await sleep(600);
+    await assert.rejects(client.request({ op: 'kill', sessionId: live.session.id }),
+      (err) => err.code === 'SESSION_CONTROLLED');
+    const removed = await client.request({ op: 'kill', sessionId: exited.session.id });
+    assert.equal(removed.ok, true);
+    const sessions = (await client.request({ op: 'list' })).sessions;
+    assert.deepEqual(sessions.map((s) => s.id), [live.session.id]);
+  } finally {
+    client.close();
+    await daemon.closeDaemon().catch(() => {});
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
