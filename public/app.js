@@ -1509,7 +1509,8 @@ class ZTermApp {
     actions.appendChild(closeBtn);
     li.appendChild(ownerIcon);
     li.appendChild(info);
-    if (!session.managed) li.appendChild(actions);
+    // Exited managed sessions are leftover placeholders a human may clean up.
+    if (!session.managed || !session.alive) li.appendChild(actions);
 
     li.addEventListener('click', () => {
       this.switchSession(session.id);
