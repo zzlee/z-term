@@ -1777,6 +1777,16 @@ impl ZTermGuiApp {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     let owner_resp = paint_owner_icon(ui, owner, is_active, p, owner_tip);
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // Exited managed sessions are leftover placeholders a
+                                        // human may clean up; live managed stay controlled.
+                                        if s.managed && !s.alive {
+                                            if chrome_small_button(ui, "✕")
+                                                .on_hover_text(tr.close)
+                                                .clicked()
+                                            {
+                                                kill_req = Some(s.id.clone());
+                                            }
+                                        }
                                         if !s.managed {
                                             if chrome_small_button(ui, "✕")
                                                 .on_hover_text(tr.close)
