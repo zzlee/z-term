@@ -5,6 +5,7 @@ import { DaemonClient } from './daemon-client.js';
 import { dispatcherSchema } from './dispatcher.js';
 import { listReviewDecisions } from './reviews.js';
 import { HISTORY_VERSION, HISTORY_MAX_LIMIT, listSessionHistory } from './session-history.js';
+import { SEARCH_MAX_CONTEXT_CHARS, SEARCH_MAX_MATCHES, SEARCH_MAX_QUERY_CHARS } from './scrollback.js';
 
 const daemon = new DaemonClient({ autoSpawn: false, subscribe: false });
 const server = new McpServer({ name: 'z-term', version: '1.0.0' });
@@ -26,6 +27,9 @@ function register(name, description, inputSchema, request) {
       const { op, ...options } = request(input);
       if (op === 'create' && options.params.dispatcher && capability.sessionDispatcher !== 1) {
         throw new Error('This z-termd daemon needs an upgrade and restart before it can accept dispatcher metadata');
+      }
+      if (op === 'search' && capability.sessionSearch !== 1) {
+        throw new Error('This z-termd daemon needs an upgrade and restart before it can search session scrollback');
       }
       const { id, ok, ...result } = await daemon.request({ ...options, op: `managed.${op}` });
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
@@ -101,6 +105,14 @@ register('read_session', 'Read recent rendered text, or pass since to read bound
   since: z.number().int().min(0).optional(),
   maxChars: z.number().int().min(1).max(32768).optional(),
 }, (options) => ({ op: 'read', ...options }));
+
+register('search_session', 'Search stripped scrollback text of a managed session for a keyword or substring. Returns bounded matches with surrounding context and seq cursors that can be passed to read_session since.', {
+  sessionId,
+  query: z.string().min(1).max(SEARCH_MAX_QUERY_CHARS),
+  maxMatches: z.number().int().min(1).max(SEARCH_MAX_MATCHES).optional(),
+  contextChars: z.number().int().min(0).max(SEARCH_MAX_CONTEXT_CHARS).optional(),
+  caseSensitive: z.boolean().optional(),
+}, (options) => ({ op: 'search', ...options }));
 
 register('send_input', 'Write text or key sequences to a live PTY. Set submit to append Enter. A successful write does not indicate agent readiness or task completion. Retry ambiguous writes with the same requestId and input.', {
   sessionId,

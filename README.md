@@ -31,6 +31,7 @@ After upgrading an existing installation, an already-running daemon may still be
 | `list_session_history` | Reads saved lifecycle events even with the daemon offline. Optionally filter by `taskId` and/or `sessionId`. Set `limit` from 1 to 200 (default 50). |
 | `list_review_decisions` | Lists saved human decisions, optionally filtered by `sessionId` or `taskId`. Use the decision `id` to reconcile repeated reads idempotently. Each record includes `result`, `decidedAt`, session and task identity, and optional `feedback`. |
 | `read_session` | Pass `sessionId` for recent rendered text or add `since` for raw ANSI output. Continue incremental reads with `nextSeq`, and check `hasMore` and `gap`. Start with `since: 0` to read from the beginning of available history. |
+| `search_session` | Search stripped scrollback text of a managed session for `query`. Optional `maxMatches`, `contextChars`, and `caseSensitive` (default `false`). Returns bounded matches with `context`, `seq`, and `contextSeq` cursors for `read_session`. |
 | `send_input` | Takes `sessionId`, `requestId`, raw `text`, and optional `submit: true` to append Enter. Acknowledges writing to the PTY. Use a new request ID for each intentional write. |
 | `rename_session`, `resize_session`, `restart_session`, `close_session` | Control the managed session. Closing removes it and its terminal output from the daemon. |
 | `snapshot_sessions` | Save a snapshot of every daemon session (managed and personal) for later restore. |
