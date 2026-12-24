@@ -312,6 +312,9 @@ test('MCP refuses dispatcher metadata before sending create to a legacy daemon',
     assert.equal(rejected.isError, true);
     assert.match(rejected.content[0].text, /upgrade and restart.*dispatcher/);
     assert.deepEqual(creates, []);
+    const searchRejected = await mcp.callTool({ name: 'search_session', arguments: { sessionId: 'legacy', query: 'err' } });
+    assert.equal(searchRejected.isError, true);
+    assert.match(searchRejected.content[0].text, /upgrade and restart.*search/);
     const history = await mcp.callTool({ name: 'list_session_history', arguments: {} });
     assert.deepEqual(history.structuredContent, {
       schemaVersion: 1, daemonStatus: 'legacy', instanceId: null, events: [], hasMore: false,
@@ -916,4 +919,120 @@ test('buildPtyEnv strips systemd, z-term secrets, and node runner pollution', ()
     assert.equal(Object.hasOwn(cleaned, key), false, `expected ${key} to be stripped`);
   }
   assert.equal(baseEnv.ZTERM_TOKEN, 'super-secret-token');
+});
+
+test('MCP search_session searches stripped scrollback and returns readable seq cursors', { timeout: 15000 }, async () => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'zterm-search-test-'));
+  const socketPath = path.join(cwd, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, defaultCwd: cwd });
+  const direct = new DaemonClient({ socketPath, autoSpawn: false, subscribe: false });
+  let mcp;
+  const tool = (name, args = {}) => mcp.callTool({ name, arguments: args });
+  const call = async (name, args = {}) => {
+    const result = await tool(name, args);
+    assert.equal(Boolean(result.isError), false, JSON.stringify(result.content));
+    return result.structuredContent;
+  };
+  try {
+    mcp = await connectMcp(cwd, socketPath);
+    await direct.ensureConnected();
+    const { session: personal } = await direct.request({ op: 'create', params: { cwd, failsafe: true } });
+    assert.equal((await tool('search_session', { sessionId: personal.id, query: 'x' })).isError, true);
+    assert.equal((await tool('search_session', { sessionId: personal.id, query: '' })).isError, true);
+
+    const script = [
+      'printf "\\033[31mErr\\033[0morToken alpha\\r\\n"',
+      'printf "ERRORTOKEN beta\\r\\n"',
+      'printf "errortoken gamma\\r\\n"',
+      'printf "ErrorToken delta\\r\\n"',
+      'printf "前😀TARGET😀後\\r\\n"',
+      'printf "SEARCH_DONE\\r\\n"',
+    ].join('; ');
+    const { session } = await call('create_session', {
+      cwd,
+      requestId: 'search-session-1',
+      command: '/bin/sh',
+      args: ['-c', script],
+    });
+    assert.equal((await tool('search_session', { sessionId: session.id, query: '' })).isError, true);
+
+    // Wait until the process exits and output is flushed.
+    const deadline = Date.now() + 5000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      const res = await call('read_session', { sessionId: session.id });
+      if (res.session.alive === false && res.text.includes('SEARCH_DONE')) {
+        ready = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(ready, true, 'expected managed session to finish printing SEARCH_DONE');
+
+    // Default case-insensitive search matches across SGR escape codes.
+    const ci = await call('search_session', { sessionId: session.id, query: 'errortoken' });
+    assert.equal(ci.query, 'errortoken');
+    assert.equal(ci.caseSensitive, false);
+    assert.equal(ci.totalMatches, 4);
+    assert.equal(ci.truncated, false);
+    assert.deepEqual(
+      ci.matches.map((m) => m.match),
+      ['ErrorToken', 'ERRORTOKEN', 'errortoken', 'ErrorToken'],
+    );
+    for (const m of ci.matches) {
+      assert.equal(m.context.includes('\x1b'), false, 'context should be stripped of ANSI escapes');
+      assert.equal(m.context.slice(m.matchOffset, m.matchOffset + m.match.length), m.match);
+      assert.ok(m.seq >= ci.scrollbackStartSeq && m.seq < ci.seq);
+      assert.ok(m.contextSeq >= ci.scrollbackStartSeq && m.contextSeq <= m.seq);
+    }
+
+    // Case-sensitive search.
+    const cs = await call('search_session', { sessionId: session.id, query: 'ERRORTOKEN', caseSensitive: true });
+    assert.equal(cs.caseSensitive, true);
+    assert.equal(cs.totalMatches, 1);
+    assert.equal(cs.matches.length, 1);
+    assert.equal(cs.matches[0].match, 'ERRORTOKEN');
+
+    // No match.
+    const none = await call('search_session', { sessionId: session.id, query: 'nonexistent-xyz' });
+    assert.deepEqual(none.matches, []);
+    assert.equal(none.totalMatches, 0);
+    assert.equal(none.truncated, false);
+
+    // maxMatches cap.
+    const capped = await call('search_session', { sessionId: session.id, query: 'errortoken', maxMatches: 2 });
+    assert.equal(capped.matches.length, 2);
+    assert.equal(capped.totalMatches, 4);
+    assert.equal(capped.truncated, true);
+
+    // contextChars = 0.
+    const zeroCtx = await call('search_session', { sessionId: session.id, query: 'TARGET', contextChars: 0 });
+    assert.equal(zeroCtx.totalMatches, 1);
+    assert.equal(zeroCtx.matches[0].context, 'TARGET');
+    assert.equal(zeroCtx.matches[0].contextSeq, zeroCtx.matches[0].seq);
+    assert.equal(zeroCtx.matches[0].matchOffset, 0);
+
+    // Surrogate-pair boundary protection when contextChars = 1 lands inside '😀'.
+    const surr = await call('search_session', { sessionId: session.id, query: 'TARGET', contextChars: 1 });
+    assert.equal(surr.totalMatches, 1);
+    assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(surr.matches[0].context), false);
+
+    // seq round-trip with read_session (including ANSI-colored first match).
+    const first = ci.matches[0];
+    const fromMatch = await call('read_session', { sessionId: session.id, since: first.seq, maxChars: 64 });
+    assert.equal(fromMatch.format, 'ansi');
+    assert.equal(fromMatch.gap, false);
+    assert.ok(fromMatch.data.startsWith('Err'), `expected raw data to start with 'Err', got ${JSON.stringify(fromMatch.data)}`);
+    assert.ok(fromMatch.data.includes('orToken alpha'));
+
+    const fromCtx = await call('read_session', { sessionId: session.id, since: first.contextSeq, maxChars: 128 });
+    assert.equal(fromCtx.format, 'ansi');
+    assert.equal(fromCtx.gap, false);
+    assert.ok(fromCtx.data.includes('orToken alpha'));
+  } finally {
+    direct.close();
+    await mcp?.close();
+    await daemon.closeDaemon();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

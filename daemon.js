@@ -13,7 +13,15 @@ import { resolveDefaultShell, resolveFailsafeShell } from './src/sessions.js';
 import { HISTORY_VERSION, listSessionHistory, openSessionHistory, sessionHistoryEvent } from './src/session-history.js';
 import { SNAPSHOT_VERSION, loadSessionSnapshot, saveSessionSnapshot, snapshotPathFor } from './src/session-snapshot.js';
 import { OscTitleParser, OscTitleTracker } from './src/osc-title.js';
-import { ScrollbackBuffer } from './src/scrollback.js';
+import {
+  ScrollbackBuffer,
+  SEARCH_DEFAULT_CONTEXT_CHARS,
+  SEARCH_DEFAULT_MAX_MATCHES,
+  SEARCH_MAX_CONTEXT_CHARS,
+  SEARCH_MAX_MATCHES,
+  SEARCH_MAX_QUERY_CHARS,
+  SEARCH_MAX_TOTAL_CHARS,
+} from './src/scrollback.js';
 import { TerminalSnapshot } from './src/terminal-snapshot.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -530,7 +538,7 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
     switch (op) {
       case 'ping':
         return reply({ ok: true, pid: process.pid, count: sessions.size, managedSessions: 1, sessionDispatcher: 1,
-          sessionHistory: HISTORY_VERSION, sessionSnapshot: SNAPSHOT_VERSION, instanceId });
+          sessionHistory: HISTORY_VERSION, sessionSnapshot: SNAPSHOT_VERSION, sessionSearch: 1, instanceId });
 
       case 'subscribe':
         subscribers.add(socket);
@@ -637,6 +645,29 @@ export async function startDaemon({ socketPath = getDefaultSocketPath(), default
         return reply({
           ok: true, session: serializeSession(session), format: 'ansi',
           data: scrollback.slice(0, end), gap, nextSeq: offset + end, hasMore: offset + end < seq,
+        });
+      }
+
+      case 'search': {
+        if (!managed || !session) return reply({ ok: false, error: 'Managed session not found' });
+        if (typeof msg.query !== 'string' || msg.query.length === 0 || msg.query.length > SEARCH_MAX_QUERY_CHARS) {
+          return reply({ ok: false, error: `query must be a non-empty string up to ${SEARCH_MAX_QUERY_CHARS} characters` });
+        }
+        flushSessionOutput(session);
+        const maxMatches = clampDimension(msg.maxMatches, 1, SEARCH_MAX_MATCHES, SEARCH_DEFAULT_MAX_MATCHES);
+        const contextChars = clampDimension(msg.contextChars, 0, SEARCH_MAX_CONTEXT_CHARS, SEARCH_DEFAULT_CONTEXT_CHARS);
+        const caseSensitive = Boolean(msg.caseSensitive);
+        const result = session.scrollback.search(session.seq, msg.query, {
+          maxMatches, contextChars, caseSensitive, maxTotalChars: SEARCH_MAX_TOTAL_CHARS,
+        });
+        return reply({
+          ok: true,
+          session: serializeSession(session),
+          query: msg.query,
+          caseSensitive,
+          scrollbackStartSeq: session.seq - session.scrollback.length,
+          seq: session.seq,
+          ...result,
         });
       }
 
