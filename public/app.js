@@ -741,7 +741,9 @@ class ZTermApp {
   }
 
   async killSession(id) {
-    if (this.sessions.some((session) => session.id === id && session.managed)) return;
+    // Exited managed sessions are human-cleanable placeholders (daemon
+    // humanCleanup); only live managed sessions stay dispatcher-controlled.
+    if (this.sessions.some((session) => session.id === id && session.managed && session.alive)) return;
     try {
       const res = await this.apiFetch(`/api/sessions/${encodeURIComponent(id)}`, {
         method: 'DELETE',
