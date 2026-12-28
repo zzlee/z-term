@@ -121,28 +121,38 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
             .put("feedback", feedback)
             .toString()
             .toRequestBody("application/json".toMediaType())
-        request("POST", "/api/sessions/$id/review", body, onResult, onError)
+        request("POST", "/api/sessions/$id/review", body, { onResult() }, onError)
+    }
+
+    /** M2 item 4: server ops (snapshot / restore / shutdown). */
+    fun sessionAction(
+        action: String,
+        onResult: (String) -> Unit,
+        onError: (Int?, String) -> Unit,
+    ) {
+        val body = JSONObject().toString().toRequestBody("application/json".toMediaType())
+        request("POST", "/api/$action", body, { text -> onResult(text) }, onError)
     }
 
     /** M2 item 2: rename (PATCH), restart (POST …/restart), close (DELETE). */
     fun renameSession(id: String, name: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
         val body = JSONObject().put("name", name).toString().toRequestBody("application/json".toMediaType())
-        request("PATCH", "/api/sessions/$id", body, onResult, onError)
+        request("PATCH", "/api/sessions/$id", body, { onResult() }, onError)
     }
 
     fun restartSession(id: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
-        request("POST", "/api/sessions/$id/restart", null, onResult, onError)
+        request("POST", "/api/sessions/$id/restart", null, { onResult() }, onError)
     }
 
     fun killSession(id: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
-        request("DELETE", "/api/sessions/$id", null, onResult, onError)
+        request("DELETE", "/api/sessions/$id", null, { onResult() }, onError)
     }
 
     private fun request(
         method: String,
         path: String,
         body: RequestBody?,
-        onResult: () -> Unit,
+        onResult: (String) -> Unit,
         onError: (Int?, String) -> Unit,
     ) {
         val builder = Request.Builder().url("${httpBase()}$path")
@@ -159,7 +169,7 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
                         onError(it.code, "HTTP ${it.code}")
                         return
                     }
-                    onResult()
+                    onResult(it.body?.string() ?: "")
                 }
             }
 

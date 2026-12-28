@@ -93,6 +93,15 @@ class SessionsController(private val client: ZTermClient) {
         for (m in mocks) if (this.mocks.none { it.id == m.id }) this.mocks.add(m)
     }
 
+    // M2 item 4: server ops (snapshot / restore / shutdown)
+    fun serverAction(action: String, onDone: (String?, String?) -> Unit) {
+        client.sessionAction(
+            action,
+            { text -> main.post { onDone(text, null) } },
+            { code, msg -> main.post { onDone(null, if (code != null) "HTTP $code" else msg) } },
+        )
+    }
+
     // M2 item 3: review submit (refresh after success; errors surfaced to caller)
     fun submitReview(id: String, result: String, feedback: String, onDone: (Int?, String?) -> Unit) {
         client.postReview(

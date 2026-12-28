@@ -54,3 +54,24 @@ Unverified / deviations: A+/A- change `initialFontSize`, applied on next termina
   the submit-failure toast (HTTP 404 for the mock id) with buttons disabled in flight.
 - Not live-verified: the 409 conflict toast and a real successful review submit — both
   need a server-side managed session in review state.
+
+## Item 4 — Server ops (snapshot / restore / shutdown) — DONE, verified
+
+- Ops row under the server bar on the list: 📸 快照 / ♻ 還原 / ⏻ 關閉全部 (danger red border),
+  mirroring rust-gui's sidebar snapshot/restore buttons + footer shutdown button.
+- `ZTermClient.sessionAction` POSTs `/api/snapshot|restore|shutdown`; result JSON is parsed
+  for toasts: snapshot → 「快照已存：N 個 session」; restore → 「還原：restored N · skipped M」;
+  shutdown → 「已關閉：快照已存（N 個 session）」; failures → 「…失敗：<err>」.
+- Shutdown goes through an AlertDialog (「關閉全部 session？」) explaining the effect, matching
+  rust-gui's shutdown confirmation; cancel is the default.
+- Verified without touching the X299 shutdown surface:
+  - snapshot live against X299 (write-only, safe): `23_ops_snapshot_live.png` toast
+    「快照已存：7 個 session」.
+  - restore + shutdown against a local mock z-term server (python http.server on :7699 via
+    `adb reverse`, app launched with `--es serverUrl http://127.0.0.1:7699`):
+    `24_ops_restore_mock.png` toast 「還原：restored 2 · skipped 1」,
+    `25_shutdown_confirm.png` confirm dialog, `26_ops_shutdown_mock.png` toast
+    「已關閉：快照已存（3 個 session）」.
+  - The mock was killed and `adb reverse` removed afterwards; X299 received no shutdown call.
+- Not executed against X299: restore (would recreate sessions) and shutdown (kills all
+  sessions) — intentionally, per brief.
