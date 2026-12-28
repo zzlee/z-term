@@ -1,0 +1,100 @@
+package dev.zterm.android
+
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+
+/**
+ * Minimal z-term HTTP client. The base URL may be changed at runtime by the
+ * spike UI (creates a new ZTermClient instance instead of mutating this one).
+ */
+class ZTermClient(val baseUrl: String) {
+
+    val http: OkHttpClient = OkHttpClient.Builder()
+        .retryOnConnectionFailure(true)
+        .build()
+
+    fun normalized(): String = baseUrl.trim().trimEnd('/')
+
+    fun httpBase(): String {
+        val t = normalized()
+        return if (t.contains("://")) t else "http://$t"
+    }
+
+    fun wsBase(): String {
+        val t = httpBase()
+        return when {
+            t.startsWith("https://") -> "wss://" + t.removePrefix("https://")
+            t.startsWith("http://") -> "ws://" + t.removePrefix("http://")
+            else -> "ws://$t"
+        }
+    }
+
+    fun fetchSessions(onResult: (List<SessionInfo>) -> Unit, onError: (String) -> Unit) {
+        val request = Request.Builder().url("${httpBase()}/api/sessions").get().build()
+        http.newCall(request).enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string()
+                    if (!it.isSuccessful || body == null) {
+                        onError("HTTP ${it.code}")
+                        return
+                    }
+                    try {
+                        val arr = JSONObject(body).getJSONArray("sessions")
+                        val list = ArrayList<SessionInfo>(arr.length())
+                        for (i in 0 until arr.length()) {
+                            list.add(SessionInfo.fromJson(arr.getJSONObject(i)))
+                        }
+                        onResult(list)
+                    } catch (e: Exception) {
+                        onError("parse: ${e.message}")
+                    }
+                }
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                onError(e.message ?: "io error")
+            }
+        })
+    }
+
+    fun createSession(onResult: (SessionInfo) -> Unit, onError: (String) -> Unit) {
+        val body = JSONObject()
+            .put("failsafe", false)
+            .put("cols", 80)
+            .put("rows", 24)
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url("${httpBase()}/api/sessions").post(body).build()
+        http.newCall(request).enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val text = it.body?.string()
+                    if (!it.isSuccessful || text == null) {
+                        onError("HTTP ${it.code}")
+                        return
+                    }
+                    try {
+                        // Response shape: {"session": {...}} (SessionEnvelope) or bare object.
+                        val root = JSONObject(text)
+                        val obj = root.optJSONObject("session") ?: root
+                        onResult(SessionInfo.fromJson(obj))
+                    } catch (e: Exception) {
+                        onError("parse: ${e.message}")
+                    }
+                }
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                onError(e.message ?: "io error")
+            }
+        })
+    }
+}
