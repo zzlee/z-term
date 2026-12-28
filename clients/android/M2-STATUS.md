@@ -75,3 +75,60 @@ Unverified / deviations: A+/A- change `initialFontSize`, applied on next termina
   - The mock was killed and `adb reverse` removed afterwards; X299 received no shutdown call.
 - Not executed against X299: restore (would recreate sessions) and shutdown (kills all
   sessions) — intentionally, per brief.
+
+## Item 5 — Input / clipboard — CODE DONE, build verified, device verification PENDING
+
+- Bracketed paste: 📋 top-bar button and IME paste (`onPasteRequest`) now queue through
+  termlib `TerminalEmulator.pasteText()` (FIFO + bracketed-paste honoring) instead of raw
+  sends; empty clipboard toasts 「剪貼簿是空的」; read-only preview blocks paste with a toast.
+- Share intents: manifest gains `ACTION_SEND` filters (`text/plain` and `*/*`);
+  `MainActivity.extractSharedText()` accepts EXTRA_TEXT or a UTF-8 stream ≤256KB
+  (binary/NUL bytes and oversize payloads rejected). Shared text is held as `sharedPaste`
+  and pasted into the terminal when it opens (gated by the read-only takeover guard;
+  effect keys include `readOnly` so taking over still triggers the paste).
+- OSC 52: `TerminalEmulatorFactory.create(onClipboardCopy = …)` wired — the copied data
+  goes to the Android clipboard and toasts 「OSC 52：已複製 N 字元」.
+- Tap-to-open URLs: `Terminal(onHyperlinkClick = …)` + `autoDetectUrls = true`; tapping an
+  OSC 8 or auto-detected URL fires ACTION_VIEW and toasts 「開啟連結：…」.
+- `27_share_paste.png` on disk was captured BEFORE the readOnly-keys fix and is stale;
+  re-shoot together with the rest of the pending queue below.
+- Test session d96-e870p deleted via curl after the share test.
+
+## Item 6 — Settings completion — CODE DONE + unit tests, device verification PENDING
+
+- Settings sheet extended (all persisted in DataStore): cursor shape (方塊/底線/竖線) +
+  blink switch; bell (視覺/關閉); scrollback lines (1000/5000/20000/50000); language
+  (繁體中文/English); immersive mode switch; read-only 16-row external-keyboard shortcut
+  table mirroring rust-gui `ShortcutConfig::default()`.
+- Wiring: cursor shape/blink + scrollback go through `TerminalEmulatorFactory.create`
+  (applied on next terminal open, noted in the UI); bell VISUAL drives a 180ms white flash
+  overlay on the terminal, OFF ignores `onBell`; immersive hides/shows system bars via
+  WindowCompat on toggle.
+- Language: new `L10n.kt` zh-TW/en table applied to the settings sheet + shortcut labels.
+  Full-surface i18n (list/terminal/dialogs) is DEFERRED to M3.
+- Copy-on-select: DEFERRED to M3. termlib 0.5.1's `SelectionController` only exposes the
+  destructive `copySelection()` (clears the highlight) and has no selection-end event, so
+  auto-copy would destroy in-progress selections; needs a termlib patch or upstream API.
+- Unit tests (JVM, `./gradlew :app:testDebugUnitTest`): 18 tests, 0 failures —
+  ExtraKeysTest (12: modifier encoding incl. CSI modifier codes, backtab, ctrl control
+  codes, alt prefix, layout sizes) + ModelsTest (6: name priority, task-state brackets,
+  review override, grouping, meta formatting).
+
+## Device verification queue (pending — phone adb unavailable tonight)
+
+Install the current APK (`app/build/outputs/apk/debug/app-debug.apk`, built from this tree)
+and verify in one pass; capture into docs/m2-shots:
+
+1. Share text (ACTION_SEND) → open own session → 「已貼上共用內容」 toast + text at prompt
+   (re-shoot `27_share_paste.png`); take-over-then-share still pastes.
+2. OSC 52: `printf '\033]52;c;<base64>\007'` in own session → 「OSC 52：已複製 N 字元」 toast (`28_osc52.png`).
+3. Auto-detected URL printed in own session → tap → 「開啟連結：…」 toast (`29_link_tap.png`).
+4. 📋 with empty clipboard → 「剪貼簿是空的」 toast.
+5. Settings sheet new rows render; language switch flips labels (`30_settings_en.png`);
+   cursor BAR + blink off applied after reopening a terminal (`31_cursor_bar.png`);
+   immersive hides system bars (`32_immersive.png`); shortcut table visible.
+6. Regression pass: list + terminal + takeover guard unchanged (`33_regression.png`).
+
+Note: items 5+6 were committed together because item 6 landed in the same working session
+after the adb window closed; splitting the interleaved hunks retroactively would have
+produced non-compiling intermediate commits.

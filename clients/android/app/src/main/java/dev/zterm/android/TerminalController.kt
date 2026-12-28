@@ -9,6 +9,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.connectbot.terminal.CursorShape
+import org.connectbot.terminal.CursorStyle
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
@@ -25,7 +27,16 @@ import org.json.JSONObject
  * writeInput, so keeping `replaying = true` until a Handler turn after the
  * replay guarantees those replies are dropped while live output replies pass.
  */
-class TerminalController(private val client: ZTermClient, val sessionId: String) {
+class TerminalController(
+    private val client: ZTermClient,
+    val sessionId: String,
+    private val onClipboardCopy: (String) -> Unit = {},
+    private val onBellFlash: () -> Unit = {},
+    private val cursorShape: String = "BLOCK",
+    private val cursorBlink: Boolean = true,
+    private val scrollbackLines: Int = SCROLLBACK_LINES,
+    private val bellVisual: Boolean = true,
+) {
 
     var emulator by mutableStateOf<TerminalEmulator?>(null)
         private set
@@ -300,7 +311,18 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
             initialCols = cols,
             onKeyboardInput = { bytes -> if (!replaying) sendInput(bytes) },
             onResize = { dims -> sendResize(dims) },
-            maxScrollbackLines = SCROLLBACK_LINES,
+            onClipboardCopy = onClipboardCopy,
+            onBell = { if (bellVisual) onBellFlash() },
+            autoDetectUrls = true,
+            maxScrollbackLines = scrollbackLines,
+            cursorStyle = CursorStyle(
+                shape = when (cursorShape) {
+                    "UNDERLINE" -> CursorShape.UNDERLINE
+                    "BAR_LEFT" -> CursorShape.BAR_LEFT
+                    else -> CursorShape.BLOCK
+                },
+                blink = cursorBlink,
+            ),
         )
         emulator = em
         theme?.let { em.applyColorScheme(it.ansi, it.termFgInt(), it.termBgInt()) }

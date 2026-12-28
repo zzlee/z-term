@@ -1,7 +1,10 @@
 package dev.zterm.android
 
 import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,9 +64,51 @@ fun TerminalScreen(
     onFontSizeDelta: (Float) -> Unit,
     extraLayout: ExtraKeysLayout,
     onCycleExtraLayout: () -> Unit,
+    sharedText: String? = null,
+    onSharedTextConsumed: () -> Unit = {},
+    cursorShape: String = "BLOCK",
+    cursorBlink: Boolean = true,
+    scrollbackLines: Int = 2000,
+    bellMode: String = "VISUAL",
 ) {
     val palette = LocalPalette.current
-    val controller = remember(sessionId) { TerminalController(client, sessionId) }
+    val context = LocalContext.current
+    var bellFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(bellFlash) {
+        if (bellFlash) {
+            kotlinx.coroutines.delay(180)
+            bellFlash = false
+        }
+    }
+    val controller = remember(sessionId) {
+        TerminalController(
+            client = client,
+            sessionId = sessionId,
+            onClipboardCopy = { data ->
+                // M2 item 5: OSC 52 clipboard copy from the terminal program.
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("z-term OSC 52", data))
+                Toast.makeText(context, "OSC 52：已複製 ${data.length} 字元", Toast.LENGTH_SHORT).show()
+            },
+            onBellFlash = { bellFlash = true },
+            cursorShape = cursorShape,
+            cursorBlink = cursorBlink,
+            scrollbackLines = scrollbackLines,
+            bellVisual = bellMode == "VISUAL",
+        )
+    }
+    // M2 item 5: text shared from another app (ACTION_SEND) pastes into the terminal.
+    LaunchedEffect(sharedText, controller.emulator, controller.readOnly) {
+        val st = sharedText
+        if (st != null && !controller.readOnly) {
+            val em = controller.emulator
+            if (em != null) {
+                em.pasteText(st)
+                Toast.makeText(context, "已貼上共用內容", Toast.LENGTH_SHORT).show()
+                onSharedTextConsumed()
+            }
+        }
+    }
     DisposableEffect(sessionId) {
         controller.start()
         onDispose { controller.stop() }
@@ -90,7 +135,6 @@ fun TerminalScreen(
     var ctrlState by remember { mutableStateOf(ModState.OFF) }
     var altState by remember { mutableStateOf(ModState.OFF) }
     val emulator = controller.emulator
-    val context = LocalContext.current
 
     LaunchedEffect(composeFallback, composeController) {
         val c = composeController ?: return@LaunchedEffect
@@ -146,13 +190,18 @@ fun TerminalScreen(
     }
 
     fun pasteClipboard() {
+        if (controller.readOnly) {
+            Toast.makeText(context, "唯讀預覽：無法貼上", Toast.LENGTH_SHORT).show()
+            return
+        }
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
         val s = text?.toString()
         if (s.isNullOrEmpty()) {
             Toast.makeText(context, "剪貼簿是空的", Toast.LENGTH_SHORT).show()
         } else {
-            controller.sendText(s)
+            // M2 item 5: queue through termlib so bracketed-paste mode is honored.
+            controller.emulator?.pasteText(s)
         }
     }
 
@@ -331,11 +380,27 @@ fun TerminalScreen(
                     showSoftKeyboard = !controller.readOnly,
                     standardKeyboardMode = !composeFallback,
                     onComposeControllerAvailable = { c -> composeController = c },
+                    onHyperlinkClick = { url ->
+                        // M2 item 5: tap-to-open URLs (OSC 8 + auto-detected).
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                        Toast.makeText(context, "開啟連結：$url", Toast.LENGTH_SHORT).show()
+                    },
+                    onPasteRequest = { pasteClipboard() },
                 )
             } else {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center),
                     color = palette.uiAccent,
+                )
+            }
+            // M2 item 6: visual bell flash (rust-gui BellMode::Visual).
+            if (bellFlash) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White.copy(alpha = 0.10f)),
                 )
             }
         }

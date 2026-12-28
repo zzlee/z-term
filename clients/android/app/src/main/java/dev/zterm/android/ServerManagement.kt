@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -230,6 +233,52 @@ class ServerPrefs(private val context: Context) {
 
     suspend fun setExtraLayout(name: String) =
         withContext(Dispatchers.IO) { context.dataStore.edit { it[keyExtraLayout] = name } }
+
+    // M2 item 6 settings
+    private val keyCursorShape = stringPreferencesKey("cursor_shape")
+    private val keyCursorBlink = booleanPreferencesKey("cursor_blink")
+    private val keyBell = stringPreferencesKey("bell_mode")
+    private val keyScrollback = stringPreferencesKey("scrollback_lines")
+    private val keyLang = stringPreferencesKey("language")
+    private val keyImmersive = stringPreferencesKey("immersive")
+
+    suspend fun cursorShape(): String =
+        withContext(Dispatchers.IO) { context.dataStore.data.first()[keyCursorShape] ?: "BLOCK" }
+
+    suspend fun setCursorShape(v: String) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyCursorShape] = v } }
+
+    suspend fun cursorBlink(): Boolean =
+        withContext(Dispatchers.IO) { context.dataStore.data.first()[keyCursorBlink] ?: true }
+
+    suspend fun setCursorBlink(v: Boolean) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyCursorBlink] = v } }
+
+    suspend fun bellMode(): String =
+        withContext(Dispatchers.IO) { context.dataStore.data.first()[keyBell] ?: "VISUAL" }
+
+    suspend fun setBellMode(v: String) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyBell] = v } }
+
+    suspend fun scrollbackLines(): Int =
+        withContext(Dispatchers.IO) {
+            context.dataStore.data.first()[keyScrollback]?.toIntOrNull() ?: 2000
+        }
+
+    suspend fun setScrollbackLines(v: Int) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyScrollback] = v.toString() } }
+
+    suspend fun lang(): String =
+        withContext(Dispatchers.IO) { context.dataStore.data.first()[keyLang] ?: "zh-TW" }
+
+    suspend fun setLang(v: String) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyLang] = v } }
+
+    suspend fun immersive(): Boolean =
+        withContext(Dispatchers.IO) { context.dataStore.data.first()[keyImmersive] == "1" }
+
+    suspend fun setImmersive(v: Boolean) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyImmersive] = if (v) "1" else "0" } }
 }
 
 // ---------------------------------------------------------------- top bar + sheets
@@ -493,9 +542,21 @@ private fun TokenDialog(
 fun SettingsSheet(
     palette: ThemePalette,
     fontSizeSp: Float,
+    cursorShape: String,
+    cursorBlink: Boolean,
+    bellMode: String,
+    scrollbackLines: Int,
+    lang: String,
+    immersive: Boolean,
     onClose: () -> Unit,
     onPalette: (ThemePalette) -> Unit,
     onFontSize: (Float) -> Unit,
+    onCursorShape: (String) -> Unit,
+    onCursorBlink: (Boolean) -> Unit,
+    onBellMode: (String) -> Unit,
+    onScrollback: (Int) -> Unit,
+    onLang: (String) -> Unit,
+    onImmersive: (Boolean) -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onClose) {
         Column(
@@ -504,17 +565,12 @@ fun SettingsSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                "設定",
+                L10n.t("settings", lang),
                 style = MaterialTheme.typography.titleSmall,
                 color = palette.uiText,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            Text(
-                "主題",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.uiMuted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
+            SectionLabel(L10n.t("theme", lang), palette)
             Themes.all.forEach { t ->
                 Row(
                     modifier = Modifier
@@ -533,12 +589,7 @@ fun SettingsSheet(
                     if (t.key == palette.key) Text("✓", color = palette.uiAccent)
                 }
             }
-            Text(
-                "字級 ${fontSizeSp.toInt()} sp",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.uiMuted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
+            SectionLabel("${L10n.t("font", lang)} ${fontSizeSp.toInt()} sp", palette)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -551,13 +602,123 @@ fun SettingsSheet(
                 TextButton(onClick = { onFontSize((fontSizeSp + 1).coerceAtMost(20f)) }) {
                     Text("＋", color = palette.uiText)
                 }
+            }
+
+            SectionLabel(L10n.t("cursor", lang), palette)
+            ChipRow(
+                listOf(
+                    "BLOCK" to L10n.t("cursor_block", lang),
+                    "UNDERLINE" to L10n.t("cursor_underline", lang),
+                    "BAR_LEFT" to L10n.t("cursor_bar", lang),
+                ),
+                cursorShape,
+                onCursorShape,
+                palette,
+            )
+            SwitchRow(L10n.t("cursor_blink", lang), cursorBlink, onCursorBlink, palette)
+
+            SectionLabel(L10n.t("bell", lang), palette)
+            ChipRow(
+                listOf(
+                    "VISUAL" to L10n.t("bell_visual", lang),
+                    "OFF" to L10n.t("bell_off", lang),
+                ),
+                bellMode,
+                onBellMode,
+                palette,
+            )
+
+            SectionLabel("${L10n.t("scrollback", lang)}", palette)
+            ChipRow(
+                listOf(
+                    1000 to "1000",
+                    5000 to "5000",
+                    20000 to "20000",
+                    50000 to "50000",
+                ).map { it.first.toString() to it.second },
+                scrollbackLines.toString(),
+                { onScrollback(it.toInt()) },
+                palette,
+            )
+
+            SectionLabel(L10n.t("language", lang), palette)
+            ChipRow(
+                listOf("zh-TW" to "繁體中文", "en" to "English"),
+                lang,
+                onLang,
+                palette,
+            )
+            SwitchRow(L10n.t("immersive", lang), immersive, onImmersive, palette)
+
+            SectionLabel(L10n.t("shortcuts", lang), palette)
+            L10n.shortcuts(lang).forEach { (label, key) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp),
+                ) {
+                    Text(label, color = palette.uiText, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text(key, color = palette.uiMuted, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String, palette: ThemePalette) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = palette.uiMuted,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).padding(top = 8.dp),
+    )
+}
+
+@Composable
+private fun <T> ChipRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    palette: ThemePalette,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val active = value == selected
+            Box(
+                modifier = Modifier
+                    .background(
+                        if (active) palette.uiAccent else palette.uiSurfaceElevated,
+                        RoundedCornerShape(4.dp),
+                    )
+                    .border(1.dp, if (active) palette.uiAccent else palette.uiBorder, RoundedCornerShape(4.dp))
+                    .clickable { onSelect(value) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
                 Text(
-                    "（字級於下次開啟 terminal 生效）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.uiMuted,
+                    label,
+                    color = if (active) Color.Black else palette.uiText,
+                    fontSize = 12.sp,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, value: Boolean, onChange: (Boolean) -> Unit, palette: ThemePalette) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!value) }
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = palette.uiText, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Switch(checked = value, onCheckedChange = onChange)
     }
 }
 

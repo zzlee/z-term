@@ -1,6 +1,10 @@
 package dev.zterm.android
 
+import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -34,6 +41,7 @@ class MainActivity : ComponentActivity() {
         // Spike/test convenience: override the server via launch extra.
         val extraUrl = intent.getStringExtra("serverUrl")?.takeIf { it.isNotBlank() }
         val mockReview = intent.hasExtra("mockReview")
+        val sharedText = extractSharedText(this, intent)
         setContent {
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
@@ -53,6 +61,13 @@ class MainActivity : ComponentActivity() {
             var unlockDismissedFor by remember { mutableStateOf<String?>(null) }
             var openSessionId by rememberSaveable { mutableStateOf<String?>(null) }
             var createError by rememberSaveable { mutableStateOf<String?>(null) }
+            var sharedPaste by remember { mutableStateOf(sharedText) }
+            var cursorShape by remember { mutableStateOf("BLOCK") }
+            var cursorBlink by remember { mutableStateOf(true) }
+            var bellMode by remember { mutableStateOf("VISUAL") }
+            var scrollbackLines by remember { mutableStateOf(2000) }
+            var lang by remember { mutableStateOf("zh-TW") }
+            var immersive by remember { mutableStateOf(false) }
 
             LaunchedEffect(Unit) {
                 val list0 = prefs.entries()
@@ -76,9 +91,27 @@ class MainActivity : ComponentActivity() {
                     "HIDDEN" -> ExtraKeysLayout.HIDDEN
                     else -> ExtraKeysLayout.DEFAULT
                 }
+                cursorShape = prefs.cursorShape()
+                cursorBlink = prefs.cursorBlink()
+                bellMode = prefs.bellMode()
+                scrollbackLines = prefs.scrollbackLines()
+                lang = prefs.lang()
+                immersive = prefs.immersive()
             }
 
             val client = remember(currentUrl, token) { ZTermClient(currentUrl, token) }
+            // M2 item 6: immersive mode hides system bars.
+            val view = LocalView.current
+            LaunchedEffect(immersive) {
+                val w = (view.context as? ComponentActivity)?.window ?: return@LaunchedEffect
+                if (immersive) {
+                    WindowCompat.setDecorFitsSystemWindows(w, false)
+                    WindowCompat.getInsetsController(w, view).hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    WindowCompat.setDecorFitsSystemWindows(w, true)
+                    WindowCompat.getInsetsController(w, view).show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
             val serverName = entries.firstOrNull { it.url == currentUrl }?.name ?: currentUrl
             val controller = remember(client) { SessionsController(client) }
             DisposableEffect(client) {
@@ -174,6 +207,12 @@ class MainActivity : ComponentActivity() {
                                             onFontSizeDelta = ::adjustFontSize,
                                             extraLayout = extraLayout,
                                             onCycleExtraLayout = ::cycleExtraLayout,
+                                            sharedText = sharedPaste,
+                                            onSharedTextConsumed = { sharedPaste = null },
+                                            cursorShape = cursorShape,
+                                            cursorBlink = cursorBlink,
+                                            scrollbackLines = scrollbackLines,
+                                            bellMode = bellMode,
                                         )
                                     } else {
                                         Box(
@@ -215,6 +254,12 @@ class MainActivity : ComponentActivity() {
                                 onFontSizeDelta = ::adjustFontSize,
                                 extraLayout = extraLayout,
                                 onCycleExtraLayout = ::cycleExtraLayout,
+                                sharedText = sharedPaste,
+                                onSharedTextConsumed = { sharedPaste = null },
+                                cursorShape = cursorShape,
+                                cursorBlink = cursorBlink,
+                                scrollbackLines = scrollbackLines,
+                                bellMode = bellMode,
                             )
                         }
 
@@ -248,6 +293,30 @@ class MainActivity : ComponentActivity() {
                                         prefs.setFontSizeSp(sp)
                                         fontSizeSp = sp
                                     }
+                                },
+                                cursorShape = cursorShape,
+                                cursorBlink = cursorBlink,
+                                bellMode = bellMode,
+                                scrollbackLines = scrollbackLines,
+                                lang = lang,
+                                immersive = immersive,
+                                onCursorShape = { v ->
+                                    scope.launch { prefs.setCursorShape(v); cursorShape = v }
+                                },
+                                onCursorBlink = { v ->
+                                    scope.launch { prefs.setCursorBlink(v); cursorBlink = v }
+                                },
+                                onBellMode = { v ->
+                                    scope.launch { prefs.setBellMode(v); bellMode = v }
+                                },
+                                onScrollback = { v ->
+                                    scope.launch { prefs.setScrollbackLines(v); scrollbackLines = v }
+                                },
+                                onLang = { v ->
+                                    scope.launch { prefs.setLang(v); lang = v }
+                                },
+                                onImmersive = { v ->
+                                    scope.launch { prefs.setImmersive(v); immersive = v }
                                 },
                             )
                         }
@@ -308,4 +377,26 @@ class MainActivity : ComponentActivity() {
         /** Tailscale serve endpoint (phone joins the tailnet directly; no adb reverse needed). */
         const val DEFAULT_SERVER_URL = "https://zzlee-x299-ud4-pro.taila06758.ts.net:7681"
     }
+}
+
+// M2 item 5: extract shareable text from an ACTION_SEND intent (text or small file).
+private fun extractSharedText(ctx: Context, intent: Intent): String? {
+    if (intent.action != Intent.ACTION_SEND) return null
+    intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotEmpty() }?.let { return it }
+    val uri = if (Build.VERSION.SDK_INT >= 33) {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    } ?: return null
+    return runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            val bytes = input.readBytes()
+            when {
+                bytes.size > 262144 -> null
+                bytes.any { it == 0.toByte() } -> null
+                else -> String(bytes, Charsets.UTF_8).takeIf { it.isNotBlank() }
+            }
+        }
+    }.getOrNull()
 }
