@@ -4,6 +4,22 @@ Branch: `feat/android-gui` (no push, no merge). Device: Redmi Note 12 Pro (22101
 Brief: `~/android-dev/m2-brief.md`. M1 state: `M1-STATUS.md`. Evidence: `docs/m2-shots/`.
 Constraints honored: server/daemon not restarted; other live sessions untouched (tests use self-created sessions, cleaned up); shutdown never executed against the real server.
 
+## M2 overall (as of 2026-12-28 night)
+
+| # | Item | Code | Build | Unit tests | Device verification |
+|---|------|------|-------|------------|---------------------|
+| 1 | UI visual alignment | done | done | — | done (shots 01–13) |
+| 2 | Session management | done | done | — | done (shots 14–20) |
+| 3 | Review strip | done | done | — | done via mocks (shots 21–22) |
+| 4 | Server ops | done | done | — | done (shots 23–26) |
+| 5 | Input / clipboard | done | done | — | PENDING (queue below) |
+| 6 | Settings completion | done | done | 18/18 pass | PENDING (queue below) |
+
+Commits on `feat/android-gui`: `fcf4839` (item 1), `f961112` (item 2), `259a9e1` (item 3),
+`0f1894e` (item 4), `1e4e51a` (items 5+6, see note at the end of this file). Not pushed,
+not merged. The phone's adb access closes tonight; items 5–6 device verification and the
+regression pass are queued in「Device verification queue」for a single pass tomorrow.
+
 ## Item 1 — UI visual alignment with rust-gui — DONE, verified
 
 Reference sources ported: `clients/rust-gui/src/themes.rs` (6 palettes, exact RGB), `extra_keys.rs` (4 layouts + `apply_modifiers_to_input`), `app.rs` (`draw_sidebar_contents`, `draw_topbar`, `draw_extra_keys`, owner/task glyphs).
@@ -16,7 +32,7 @@ Reference sources ported: `clients/rust-gui/src/themes.rs` (6 palettes, exact RG
 - **Six themes**: shots `07`–`12` (termux, dracula, tokyoNight, gruvbox, nord, solarizedDark), each showing chrome + terminal palette applied live.
 
 Verified on device: all shots above; layout cycling; sticky lock persistence; theme live-switch.
-Unverified / deviations: A+/A- change `initialFontSize`, applied on next terminal open (termlib has no live font-set API); pill renders title+badge in one text run (multi-color badge needs annotated string, deferred); locked-vs-armed distinction verified by fill persistence only (no unit tests for `applyModifiers` on JVM yet — ported 1:1 from rust-gui's tested code).
+Unverified / deviations: A+/A- change `initialFontSize`, applied on next terminal open (termlib has no live font-set API); pill renders title+badge in one text run (multi-color badge needs annotated string, deferred); locked-vs-armed distinction verified by fill persistence only; `applyModifiers` now covered by JVM unit tests (ExtraKeysTest, item 6).
 
 ## Item 2 — Session management — DONE, verified
 
