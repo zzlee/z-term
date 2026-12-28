@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +21,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -63,6 +70,9 @@ fun SessionListScreen(
 ) {
     val palette = LocalPalette.current
     val pullState = rememberPullToRefreshState()
+    var menuSession by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SessionInfo?>(null) }
+    var renameTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SessionInfo?>(null) }
+    var confirmClose by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SessionInfo?>(null) }
     // M1 item 5: proactive reconnect on resume.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -170,16 +180,103 @@ fun SessionListScreen(
                         is ListRow.Personal -> SessionCard(
                             row.session,
                             active = row.session.id == activeSessionId,
-                        ) { onOpenSession(row.session.id) }
+                            onClick = { onOpenSession(row.session.id) },
+                            onLongClick = { menuSession = row.session },
+                        )
                         is ListRow.Member -> SessionCard(
                             row.session,
                             active = row.session.id == activeSessionId,
-                        ) { onOpenSession(row.session.id) }
+                            onClick = { onOpenSession(row.session.id) },
+                            onLongClick = { menuSession = row.session },
+                        )
                         is ListRow.Header -> GroupHeader(row) { onToggleCollapse(row.group.key) }
                     }
                 }
             }
         }
+    }
+
+    // M2 item 2: long-press action menu (rust-gui permission rules)
+    menuSession?.let { ms ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { menuSession = null },
+            title = { Text("[${ms.index}] ${displaySessionName(ms)}") },
+            text = {
+                Column {
+                    if (!ms.managed) {
+                        TextButton(onClick = {
+                            menuSession = null
+                            renameTarget = ms
+                        }) { Text("✎ 重新命名") }
+                        if (!ms.alive) {
+                            TextButton(onClick = {
+                                menuSession = null
+                                controller.restartSession(ms.id) { err -> err?.let(onCreateError) }
+                            }) { Text("↻ 重新啟動") }
+                        }
+                    }
+                    if (!ms.managed || !ms.alive) {
+                        TextButton(onClick = {
+                            menuSession = null
+                            confirmClose = ms
+                        }) { Text("✕ 關閉", color = Color(0xFFEF5350)) }
+                    }
+                    if (ms.managed && ms.alive) {
+                        Text(
+                            "live managed session 不可關閉（由 dispatcher 管理）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.uiMuted,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuSession = null }) { Text("取消") }
+            },
+        )
+    }
+
+    renameTarget?.let { rt ->
+        var name by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(displaySessionName(rt)) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重新命名") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("名稱") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renameTarget = null
+                    controller.renameSession(rt.id, name) { err -> err?.let(onCreateError) }
+                }) { Text("儲存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    confirmClose?.let { cc ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClose = null },
+            title = { Text("關閉 session？") },
+            text = { Text("[${cc.index}] ${displaySessionName(cc)} 將被終止／清除，無法復原。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClose = null
+                    controller.killSession(cc.id) { err -> err?.let(onCreateError) }
+                }) { Text("關閉", color = Color(0xFFEF5350)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClose = null }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -213,7 +310,12 @@ private fun GroupHeader(row: ListRow.Header, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SessionCard(session: SessionInfo, active: Boolean, onClick: () -> Unit) {
+private fun SessionCard(
+    session: SessionInfo,
+    active: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     val palette = LocalPalette.current
     val state = sessionTaskState(session)
     Box(
@@ -228,7 +330,9 @@ private fun SessionCard(session: SessionInfo, active: Boolean, onClick: () -> Un
                 if (active) palette.uiAccent else Color.Transparent,
                 RoundedCornerShape(6.dp),
             )
-            .clickable(onClick = onClick)
+            .pointerInput(session.id) {
+                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongClick() })
+            }
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Row(

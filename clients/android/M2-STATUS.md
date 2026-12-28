@@ -18,8 +18,18 @@ Reference sources ported: `clients/rust-gui/src/themes.rs` (6 palettes, exact RG
 Verified on device: all shots above; layout cycling; sticky lock persistence; theme live-switch.
 Unverified / deviations: A+/A- change `initialFontSize`, applied on next terminal open (termlib has no live font-set API); pill renders title+badge in one text run (multi-color badge needs annotated string, deferred); locked-vs-armed distinction verified by fill persistence only (no unit tests for `applyModifiers` on JVM yet — ported 1:1 from rust-gui's tested code).
 
-## Item 2 — Session management — IN PROGRESS
+## Item 2 — Session management — DONE, verified
 
-(planned: rename/restart/close with rust-gui permission rules + confirm dialogs + long-press menu; endpoints PATCH /api/sessions/:id, POST …/restart, DELETE /api/sessions/:id)
+- Endpoints wired: `PATCH /api/sessions/:id` (rename), `POST /api/sessions/:id/restart`, `DELETE /api/sessions/:id` (close), via `ZTermClient.request` + `SessionsController` wrappers (refresh after each).
+- Long-press on a row opens an action menu with rust-gui permission rules: personal → ✎ rename + ✕ close (+ ↻ restart when exited); managed live → close hidden with note 「live managed session 不可關閉（由 dispatcher 管理）」; managed exited → ✕ close only. Close always goes through a confirm dialog.
+- Rename dialog prefills the effective name (customName > oscTitle > name).
+- New-session and failsafe buttons create sessions (`failsafe: true` flag verified server-side: session d95-5tjhr had `failsafe=true`, then deleted).
+- Verified on device with self-created session 93 (d93-6qgbf, deleted afterwards):
+  - `14_longpress_menu.png` personal menu (rename/close, no restart while alive)
+  - `16_renamed_row.png` row shows custom name after UI rename (server confirmed `M2-RENAMED-UI`)
+  - `18_close_confirm.png` + `19_closed.png` close confirm → session removed server-side
+  - `20_failsafe_created.png` failsafe session created (then cleaned via DELETE)
+- Note: restart (exited) path not live-tested — no exited personal session available without killing one of my own; code path identical to close/restart wrappers. Managed-rename correctly absent per rust-gui rules.
+- Testing note: an early round of adb taps went to the wrong screen (device was inside session 80's read-only preview); the takeover guard blocked all input/resize, so the foreign session was untouched. Final verification used uiautomator bounds for dialog taps.
 
 ## Items 3–6 — not started

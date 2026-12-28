@@ -5,6 +5,7 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
@@ -105,6 +106,51 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
                     } catch (e: Exception) {
                         onError(null, "parse: ${e.message}")
                     }
+                }
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                onError(null, e.message ?: "io error")
+            }
+        })
+    }
+
+    /** M2 item 2: rename (PATCH), restart (POST …/restart), close (DELETE). */
+    fun renameSession(id: String, name: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
+        val body = JSONObject().put("name", name).toString().toRequestBody("application/json".toMediaType())
+        request("PATCH", "/api/sessions/$id", body, onResult, onError)
+    }
+
+    fun restartSession(id: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
+        request("POST", "/api/sessions/$id/restart", null, onResult, onError)
+    }
+
+    fun killSession(id: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
+        request("DELETE", "/api/sessions/$id", null, onResult, onError)
+    }
+
+    private fun request(
+        method: String,
+        path: String,
+        body: RequestBody?,
+        onResult: () -> Unit,
+        onError: (Int?, String) -> Unit,
+    ) {
+        val builder = Request.Builder().url("${httpBase()}$path")
+        if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
+        when (method) {
+            "PATCH" -> builder.patch(body ?: RequestBody.create(null, ByteArray(0)))
+            "POST" -> builder.post(body ?: RequestBody.create(null, ByteArray(0)))
+            else -> builder.delete(body)
+        }
+        http.newCall(builder.build()).enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    if (!it.isSuccessful) {
+                        onError(it.code, "HTTP ${it.code}")
+                        return
+                    }
+                    onResult()
                 }
             }
 

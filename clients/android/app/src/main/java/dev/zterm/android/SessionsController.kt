@@ -55,6 +55,32 @@ class SessionsController(private val client: ZTermClient) {
         eventsWs = null
     }
 
+    // M2 item 2: session management actions (refresh after each).
+    fun renameSession(id: String, name: String, onDone: (String?) -> Unit) {
+        client.renameSession(
+            id,
+            name,
+            { main.post { refresh(); onDone(null) } },
+            { _, msg -> main.post { onDone(msg) } },
+        )
+    }
+
+    fun restartSession(id: String, onDone: (String?) -> Unit) {
+        client.restartSession(
+            id,
+            { main.post { refresh(); onDone(null) } },
+            { _, msg -> main.post { onDone(msg) } },
+        )
+    }
+
+    fun killSession(id: String, onDone: (String?) -> Unit) {
+        client.killSession(
+            id,
+            { main.post { refresh(); onDone(null) } },
+            { _, msg -> main.post { onDone(msg) } },
+        )
+    }
+
     /** M1 item 5: resume from background without waiting for the events retry. */
     fun proactiveReconnect() {
         if (stopped) return
