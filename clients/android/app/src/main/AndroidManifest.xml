@@ -11,9 +11,10 @@
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
         <!--
-          SPIKE ONLY: android:usesCleartextTraffic="true" above exists because the
-          test server is a LAN plaintext HTTP endpoint without auth. This must be
-          removed (replaced with a scoped network security config) before production.
+          SPIKE ONLY: android:usesCleartextTraffic="true" is kept so the spike can
+          still talk to plaintext http://127.0.0.1:7681 (adb reverse) or LAN
+          endpoints. The default server is now the Tailscale serve HTTPS endpoint
+          (see MainActivity.DEFAULT_SERVER_URL); remove this flag before production.
         -->
         <activity
             android:name=".MainActivity"

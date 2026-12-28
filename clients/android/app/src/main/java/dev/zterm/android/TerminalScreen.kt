@@ -1,5 +1,6 @@
 package dev.zterm.android
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -17,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -25,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.connectbot.terminal.ComposeController
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.VTermKey
 
@@ -45,6 +49,8 @@ fun TerminalScreen(
     }
 
     var stickyMods by remember { mutableIntStateOf(0) }
+    var composeController by remember { mutableStateOf<ComposeController?>(null) }
+    var composeActive by remember { mutableStateOf(false) }
     val emulator = controller.emulator
 
     fun dispatchKey(key: Int) {
@@ -94,6 +100,10 @@ fun TerminalScreen(
                     modifier = Modifier.fillMaxSize(),
                     keyboardEnabled = true,
                     showSoftKeyboard = true,
+                    onComposeControllerAvailable = { c ->
+                        composeController = c
+                        composeActive = c.isComposeModeActive
+                    },
                 )
             } else {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -102,8 +112,19 @@ fun TerminalScreen(
 
         ExtraKeysRow(
             stickyMods = stickyMods,
+            composeActive = composeActive,
             onToggleCtrl = { stickyMods = if (stickyMods and MOD_CTRL != 0) 0 else stickyMods or MOD_CTRL },
             onToggleAlt = { stickyMods = if (stickyMods and MOD_ALT != 0) 0 else stickyMods or MOD_ALT },
+            onComposeToggle = {
+                val c = composeController
+                if (c != null) {
+                    // Compose mode: IME inputType becomes normal text; composed
+                    // text accumulates in a buffer, Enter commits the segment,
+                    // Esc cancels (termlib ComposeController behavior).
+                    if (c.isComposeModeActive) c.stopComposeMode() else c.startComposeMode()
+                    composeActive = c.isComposeModeActive
+                }
+            },
             onKey = { key -> dispatchKey(key) },
         )
     }
@@ -112,18 +133,24 @@ fun TerminalScreen(
 @Composable
 private fun ExtraKeysRow(
     stickyMods: Int,
+    composeActive: Boolean,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
+    onComposeToggle: () -> Unit,
     onKey: (Int) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         KeyButton("ESC") { onKey(VTermKey.ESCAPE) }
         KeyButton("TAB") { onKey(VTermKey.TAB) }
         KeyButton("CTRL", active = stickyMods and MOD_CTRL != 0, onClick = onToggleCtrl)
         KeyButton("ALT", active = stickyMods and MOD_ALT != 0, onClick = onToggleAlt)
+        KeyButton("中文", active = composeActive, onClick = onComposeToggle)
         KeyButton("←") { onKey(VTermKey.LEFT) }
         KeyButton("↑") { onKey(VTermKey.UP) }
         KeyButton("↓") { onKey(VTermKey.DOWN) }

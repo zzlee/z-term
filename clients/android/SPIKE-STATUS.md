@@ -1,7 +1,7 @@
 # z-term Android GUI — termlib Spike STATUS
 
 > 維護者：qwen4 worker（X299）。派工簡報：`~/android-dev/SPIKE-BRIEF.md`。
-> 最後更新：2026-12-28 16:10 (+0800)
+> 最後更新：2026-12-28 16:45 (+0800) — IME compose mode 修復 + 預設位址改 Tailscale HTTPS
 
 ## 結論（一句話）
 
@@ -25,7 +25,7 @@ Build：`./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk
 ## 與簡報預測不同的事實（重要）
 
 1. **termlib 0.5.1 不是旧版 TermSession/JNI 庫，而是完整 Compose terminal 元件**：自帶選取（長按+放大鏡）、scrollback 捲動、縮放、IME compose mode、inline images、URL 偵測、scrollback history（可設行数）。spike 不需要自己寫 renderer。
-2. **測試 server 只綁 `127.0.0.1:7681`**（`server.js --host 127.0.0.1`），簡報给的 LAN 位址 `192.168.190.198:7681` 從手機連不到（server 程序不可重啟）。替代路徑：`adb reverse tcp:7681 tcp:7681` + App 內輸入 `http://127.0.0.1:7681`（或用 `am start --es serverUrl ...`）。App 預設值仍為簡報的 LAN 位址；清單畫面會顯示 fetch error（截圖 01）。
+2. **測試 server 只綁 `127.0.0.1:7681`**（`server.js --host 127.0.0.1`），簡報给的 LAN 位址 `192.168.190.198:7681` 從手機連不到（server 程序不可重啟）。**現已改走 Tailscale serve**：預設位址 `https://zzlee-x299-ud4-pro.taila06758.ts.net:7681`，手機連 tailnet 直連 HTTPS/WSS，**不再需要 adb reverse**（實測 events live，截圖 40）。早期的 `adb reverse` + `http://127.0.0.1:7681` 路徑仍可用（manifest 的 usesCleartextTraffic 為保留它）。
 3. **HyperOS 會攔截 adb 安裝**（`INSTALL_FAILED_USER_RESTRICTED`，通知「APP安裝攔截」）。需人手在開發者選項開啟「USB 安裝」；開啟後可反覆安裝（已验证）。
 4. **`adb reverse --remove` 不會切断既有 WebSocket**：第一次「斷線」測試無效（狀態沒變）。改用 `adb kill-server` 切 transport 才真正断線，重連測試因此重做（截圖 32/33）。
 5. **Resize 是雙向設計**：client viewport 變化會送 resize 到 server（與 Rust GUI 同行為）。副作用：spike 測試時Opened 别人的 live session 68/84 導致其 cols/rows 被改成 60x30 等（見「已知問題」）。
@@ -46,7 +46,7 @@ Build：`./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk
 |---|---|---|---|
 | 1 | Snapshot 初始化 | **verified** | 截圖 03：session 68（codex live，seq≈50M）進畫面即完整 replay（CJK、256/true color、link、prompt 行都對），游標 block 可見；狀態列 `connected (snapshot replay, seq=…)`。截圖 32：新 session 88 replay 正確。 |
 | 2 | 增量與重連不重複/不遺失；CJK/emoji | **verified** | `kill-server` 真断線後重連：截圖 32 顯示 `seq 1 20` 的 1–20 與 MARK-1 各出現一次、無遺失；截圖 33 重連後 MARK-2 輸入正常（seq 675→799）。截圖 10/07：`你好 中文字 emoji 🎉 測試` 渲染無亂碼、彩色 emoji 正常。session 87 重連後卷到最底 99951–100000+PERF-ALIVE 亦無重複（截圖 28 前置狀態）。 |
-| 3 | IME 中文 composing/commit | **unverified（人手）** | 程式面：terminal 元件 `keyboardEnabled=true` + termlib 內建 IME compose mode（`ComposeController`/`ImeInputView`），未自改 IME 路徑；soft keyboard 已弹出且 ASCII 輸入可送達（截圖 10/15）。中文 composing 需人手在手機上測試，不假設已验证。 |
+| 3 | IME 中文 composing/commit | **程式面 verified／人手 CJK 驗證待使用者** | 根因：termlib 一般模式 inputType 鎖 ASCII。修復：`TerminalScreen` 接 `onComposeControllerAvailable`，extra keys 加「中文」鈕（active 高亮，狀態與 `isComposeModeActive` 同步）。真機證據：截圖 41 按鈕高亮 + **IME 切到注音中文鍵盤**；`dumpsys input_method` 切换後出現新 editor `inputType=0x1`（正常文字模式）；截圖 42 輸入進 composing buffer；截圖 43 Enter 整段 commit 到 PTY input line；截圖 44 Esc 取消 composing；截圖 45 切回後還原 QWERTY。**中文 composing 的手感/候選詞行為需人手在手機上驗證，不假設已验证。** |
 | 4 | 輸入：軟鍵盤、sticky CTRL/ALT、方向鍵、bracketed paste | **verified（sticky CTRL、方向鍵、軟鍵盤、CTRL+C）／unverified（ALT sticky 單獨觀測、bracketed paste 人手）** | 軟鍵盤：截圖 10（echo/base64 命令送達執行）。方向鍵：截圖 17（←×3 游標到 `ccc` 前）。sticky CTRL：截圖 18（CTRL sticky + ← 触发 backward-word，游標跳到 `bbb` 前）— 证明 sticky modifier 经 `dispatchKey(mods,key)` 送達 libvterm。CTRL+C 中斷 `sleep 30`：截圖 15（`^A^C` + 新 prompt；以 `input keycombination 113 31` 模擬硬體 ctrl+c，走同一 KeyboardHandler 路徑）。ALT sticky 與 sticky 按鍵共用同一 dispatch 路徑但未单独觀測；bracketed paste 由 termlib `pasteText` 处理（API 文件明言 honoring bracketed paste），系統剪貼簿贴上的实际行为需人手验证。 |
 | 5 | 觸控：scrollback 捲動、長按選取複製、雙指縮放 | **verified（捲動、長按選取+複製 bar）／unverified（雙指縮放，人手）** | 截圖 23：往下拖曳看到更旧內容（99914–99967）。截圖 24：長按出现选控控制柄 + 「複製」浮動 bar（termlib 內建）。雙指縮放需人手。 |
 | 6 | Resize：鍵盤開關與橫直向 cols/rows | **verified** | server 侧佐證（session 87）：鍵盤開 60x30 → 鍵盤關 60x54 → 横向往 128x18 → 直向還原 60x30。截圖 19 為橫向畫面。 |
@@ -62,7 +62,8 @@ Build：`./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk
 4. **清單畫面 soft keyboard 自動弹出**（TextField 抢焦点）：cosmetic。
 5. **snapshot reset 时重建 TerminalEmulator 实例**（compose 层换实例）：实測正常（截圖 27/32/33），但屬 spike 做法；正式版可考虑 emulator 内建 reset API（0.5.1 未見公開 full-reset）。
 6. **`adb reverse --remove` 不切既有 ws**：测试方法学陷阱，已改用 kill-server。
-7. 未做：TLS/wss（spike 用 cleartext，manifest 已标注）、abi splits、proguard、CI。
+7. 未做：abi splits、proguard、CI。TLS：預設走 Tailscale HTTPS/WSS；manifest 的 usesCleartextTraffic 僅為保留 `http://127.0.0.1` / LAN 测试路徑，上線前应移除。
+8. **Compose 狀態同步為手動**：按鈕 active 狀態在 toggle 後讀 `isComposeModeActive` 更新；若 termlib 內部因其他路徑改变 compose mode（目前未見），按鈕狀態可能不同步。正式版可考慮 polling 或請 termlib 暴露 StateFlow。
 
 ## 截圖索引（docs/spike-shots/）
 
@@ -79,6 +80,10 @@ Build：`./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk
 | 23_scrollback.png / 24_select_copy.png | scrollback 捲動 / 長按選取+複製 bar |
 | 27_reconnect_status.png | kill-server 断線後重連状态（含 failure 记录行） |
 | 32_reconnect_clean.png / 33_reconnect_then_input.png | 重連後內容不重複不遺失 + 重連後輸入正常 |
+| 40_list_tailscale_https.png | 預設位址改 Tailscale HTTPS 後 events live |
+| 41_compose_on_highlight.png | 「中文」鈕高亮 + IME 切注音鍵盤 |
+| 42_compose_buffer.png / 43_enter_commit.png | composing buffer / Enter 整段 commit |
+| 44_esc_cancel.png / 45_compose_off_ascii.png | Esc 取消 composing / 切回 ASCII 鍵盤 |
 
 ## 重現方式
 
@@ -88,6 +93,8 @@ export GRADLE_USER_HOME=~/android-dev/gradle
 cd ~/z-term/clients/android
 ./gradlew assembleDebug
 adb -s <device> install -r app/build/outputs/apk/debug/app-debug.apk
-adb -s <device> reverse tcp:7681 tcp:7681   # server 只绑 127.0.0.1 时需要
-adb -s <device> shell am start -n dev.zterm.android/.MainActivity --es serverUrl http://127.0.0.1:7681
+adb -s <device> shell am start -n dev.zterm.android/.MainActivity
+# 預設即 Tailscale HTTPS（手機需連 tailnet）；如需舊路徑：
+#   adb -s <device> reverse tcp:7681 tcp:7681
+#   adb -s <device> shell am start -n dev.zterm.android/.MainActivity --es serverUrl http://127.0.0.1:7681
 ```

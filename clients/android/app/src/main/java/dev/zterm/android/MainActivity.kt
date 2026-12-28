@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        /** Spike test server on X299 (LAN, no auth). */
-        const val DEFAULT_SERVER_URL = "http://192.168.190.198:7681"
+        /** Tailscale serve endpoint (phone joins the tailnet directly; no adb reverse needed). */
+        const val DEFAULT_SERVER_URL = "https://zzlee-x299-ud4-pro.taila06758.ts.net:7681"
     }
 }
