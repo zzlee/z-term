@@ -1,5 +1,6 @@
 package dev.zterm.android
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,13 +8,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,13 +25,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 
 private sealed interface ListRow {
     class Personal(val session: SessionInfo) : ListRow
@@ -45,12 +53,15 @@ fun SessionListScreen(
     serverName: String,
     onSwitch: (ServerEntry) -> Unit,
     onManage: () -> Unit,
+    onSettings: () -> Unit,
     onCreateError: (String) -> Unit,
     onOpenSession: (String) -> Unit,
+    onCreateFailsafe: () -> Unit,
     collapsedGroups: Set<String>,
     onToggleCollapse: (String) -> Unit,
-    onSettings: () -> Unit,
+    activeSessionId: String?,
 ) {
+    val palette = LocalPalette.current
     val pullState = rememberPullToRefreshState()
     // M1 item 5: proactive reconnect on resume.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -61,11 +72,44 @@ fun SessionListScreen(
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
+
     Column(
-        modifier = Modifier.fillMaxSize().padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxSize().background(palette.uiBg).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("z-term Android", style = MaterialTheme.typography.titleMedium)
+        // sidebar header (rust-gui draw_sidebar_contents top row)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "z-term",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.uiAccent,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "● ${if (controller.connStatus == ConnStatus.CONNECTED) "已連線" else "重連中"}",
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 10.5.sp,
+                color = connColor(controller.connStatus, palette),
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "${controller.sessions.size}",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.uiMuted,
+            )
+            Text(
+                "⚙",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.uiText,
+                modifier = Modifier.clickable(onClick = onSettings).padding(4.dp),
+            )
+        }
+        Text(
+            controller.statusText,
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 10.5.sp,
+            color = palette.uiMuted,
+        )
 
         ServerBar(
             displayName = serverName,
@@ -76,17 +120,29 @@ fun SessionListScreen(
             onSettings = onSettings,
         )
 
-        Text(
-            controller.statusText,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFFAAAAAA),
-        )
-
-        Button(
-            onClick = { controller.createSession { err -> err?.let(onCreateError) } },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("新增 session")
+        // footer-style action row: new session (accent) + failsafe
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(palette.uiAccent, RoundedCornerShape(4.dp))
+                    .clickable { controller.createSession(false) { err -> err?.let(onCreateError) } }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("新增 session", color = Color.Black, fontSize = 13.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(palette.uiSurfaceElevated, RoundedCornerShape(4.dp))
+                    .border(1.dp, palette.uiBorder, RoundedCornerShape(4.dp))
+                    .clickable(onClick = onCreateFailsafe)
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("failsafe", color = palette.uiText, fontSize = 13.sp)
+            }
         }
 
         val (personal, groups) = groupSessions(controller.sessions)
@@ -107,12 +163,18 @@ fun SessionListScreen(
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 items(rows) { row ->
                     when (row) {
-                        is ListRow.Personal -> SessionCard(row.session) { onOpenSession(row.session.id) }
-                        is ListRow.Member -> SessionCard(row.session) { onOpenSession(row.session.id) }
+                        is ListRow.Personal -> SessionCard(
+                            row.session,
+                            active = row.session.id == activeSessionId,
+                        ) { onOpenSession(row.session.id) }
+                        is ListRow.Member -> SessionCard(
+                            row.session,
+                            active = row.session.id == activeSessionId,
+                        ) { onOpenSession(row.session.id) }
                         is ListRow.Header -> GroupHeader(row) { onToggleCollapse(row.group.key) }
                     }
                 }
@@ -123,84 +185,128 @@ fun SessionListScreen(
 
 @Composable
 private fun GroupHeader(row: ListRow.Header, onClick: () -> Unit) {
+    val palette = LocalPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
+            .padding(vertical = 4.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            row.group.title,
+            "${if (row.collapsed) "▸" else "▾"} ${row.group.title}",
             style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFFCCCCCC),
+            fontWeight = FontWeight.Bold,
+            color = palette.uiText,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (row.group.review > 0) {
-            Text(
-                "複核 ${row.group.review}",
-                style = MaterialTheme.typography.bodySmall,
-                color = TaskState.REVIEW.color,
-            )
-        }
-        if (row.group.waiting > 0) {
-            Text(
-                "等待 ${row.group.waiting}",
-                style = MaterialTheme.typography.bodySmall,
-                color = TaskState.WAITING.color,
-            )
-        }
         Text(
-            if (row.collapsed) "▸" else "▾",
+            "${row.group.sessions.size}  ◈ ${row.group.review}  ! ${row.group.waiting}",
             style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFFAAAAAA),
+            fontSize = 11.sp,
+            color = palette.uiMuted,
         )
     }
 }
 
 @Composable
-private fun SessionCard(session: SessionInfo, onClick: () -> Unit) {
+private fun SessionCard(session: SessionInfo, active: Boolean, onClick: () -> Unit) {
+    val palette = LocalPalette.current
     val state = sessionTaskState(session)
-    Button(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (active) palette.uiSurfaceElevated else Color.Transparent,
+                RoundedCornerShape(6.dp),
+            )
+            .border(
+                1.dp,
+                if (active) palette.uiAccent else Color.Transparent,
+                RoundedCornerShape(6.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state != null) {
-                TaskGlyph(state)
-            } else if (session.managed) {
-                Text("M", color = Color(0xFF38BDF8))
-            }
-            Text("${session.index}", modifier = Modifier.padding(end = 2.dp))
+            OwnerIcon(managed = session.managed, active = active)
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    displaySessionName(session),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state != null) TaskGlyph(state)
+                    Text(
+                        "[${session.index}] ${displaySessionName(session)}",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = palette.uiText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     formatSessionMeta(session),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFAAAAAA),
+                    fontSize = 11.sp,
+                    color = palette.uiMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!session.alive) {
-                Text(
-                    " exited(${session.exitCode ?: "?"})",
-                    color = Color(0xFFE57373),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+        }
+    }
+}
+
+/** rust-gui paint_owner_icon: person glyph (personal) / robot glyph (managed). */
+@Composable
+private fun OwnerIcon(managed: Boolean, active: Boolean) {
+    val palette = LocalPalette.current
+    val fg = when {
+        managed -> Color(0xFF38BDF8)
+        active -> palette.uiText
+        else -> palette.uiMuted
+    }
+    val bg = if (managed) Color(0xFF38BDF8).copy(alpha = 0.13f) else palette.uiMuted.copy(alpha = 0.12f)
+    val border = if (managed) Color(0xFF38BDF8).copy(alpha = 0.36f) else palette.uiMuted.copy(alpha = 0.25f)
+    Canvas(
+        Modifier
+            .size(20.dp)
+            .background(bg, RoundedCornerShape(5.dp))
+            .border(1.dp, border, RoundedCornerShape(5.dp)),
+    ) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+        if (managed) {
+            drawLine(fg, Offset(w / 2, h * 0.13f), Offset(w / 2, h * 0.26f), 1.3.dp.toPx())
+            drawCircle(fg, 1.1.dp.toPx(), Offset(w / 2, h * 0.12f))
+            drawRoundRect(
+                fg,
+                topLeft = Offset(w * 0.17f, h * 0.26f),
+                size = Size(w * 0.66f, h * 0.48f),
+                cornerRadius = CornerRadius(3.dp.toPx()),
+                style = stroke,
+            )
+            drawCircle(fg, 1.1.dp.toPx(), Offset(w * 0.35f, h * 0.5f))
+            drawCircle(fg, 1.1.dp.toPx(), Offset(w * 0.65f, h * 0.5f))
+            drawLine(fg, Offset(w * 0.3f, h * 0.82f), Offset(w * 0.7f, h * 0.82f), 1.2.dp.toPx())
+        } else {
+            drawCircle(fg, 2.6.dp.toPx(), Offset(w / 2, h * 0.34f), style = stroke)
+            drawArc(
+                fg,
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = Offset(w / 2 - 4.6.dp.toPx(), h * 0.52f),
+                size = Size(9.2.dp.toPx(), 8.0.dp.toPx()),
+                style = stroke,
+            )
         }
     }
 }
@@ -211,8 +317,8 @@ private fun TaskGlyph(state: TaskState) {
     Box(
         modifier = Modifier
             .size(18.dp)
-            .background(state.color.copy(alpha = 0.15f), MaterialTheme.shapes.extraSmall)
-            .border(1.dp, state.color.copy(alpha = 0.42f), MaterialTheme.shapes.extraSmall),
+            .background(state.color.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+            .border(1.dp, state.color.copy(alpha = 0.42f), RoundedCornerShape(4.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Text(state.symbol, color = state.color, fontSize = 11.sp)

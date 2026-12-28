@@ -1,28 +1,30 @@
 package dev.zterm.android
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,20 +33,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import android.widget.Toast
 import org.connectbot.terminal.ComposeController
 import org.connectbot.terminal.Terminal
-import org.connectbot.terminal.VTermKey
 
-/** libvterm modifier mask, matches termlib KeyboardHandler constants. */
-private const val MOD_ALT = 2
-private const val MOD_CTRL = 4
+/** Sticky modifier state: single-click arms (consumed by next key), double/long-press locks. */
+enum class ModState { OFF, ARMED, LOCKED }
 
 @Composable
 fun TerminalScreen(
@@ -55,21 +55,25 @@ fun TerminalScreen(
     serverName: String,
     onSwitch: (ServerEntry) -> Unit,
     onManage: () -> Unit,
+    onSettings: () -> Unit,
     onConnStatus: (ConnStatus) -> Unit,
-    theme: TerminalTheme,
     fontSizeSp: Float,
+    onFontSizeDelta: (Float) -> Unit,
+    extraLayout: ExtraKeysLayout,
+    onCycleExtraLayout: () -> Unit,
 ) {
+    val palette = LocalPalette.current
     val controller = remember(sessionId) { TerminalController(client, sessionId) }
     DisposableEffect(sessionId) {
         controller.start()
         onDispose { controller.stop() }
     }
     LaunchedEffect(controller.connStatus) { onConnStatus(controller.connStatus) }
-    LaunchedEffect(theme) {
-        controller.theme = theme
+    LaunchedEffect(palette) {
+        controller.theme = palette
         controller.applyThemeNow()
     }
-    // M1 item 5: proactively reconnect when the app returns to foreground.
+    // M1 item 5: proactive reconnect on resume.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
@@ -79,67 +83,190 @@ fun TerminalScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    var stickyMods by remember { mutableIntStateOf(0) }
     var composeController by remember { mutableStateOf<ComposeController?>(null) }
     var composeFallback by remember { mutableStateOf(false) }
+    var serverSheetOpen by remember { mutableStateOf(false) }
+    var shiftState by remember { mutableStateOf(ModState.OFF) }
+    var ctrlState by remember { mutableStateOf(ModState.OFF) }
+    var altState by remember { mutableStateOf(ModState.OFF) }
     val emulator = controller.emulator
     val context = LocalContext.current
 
-    // M1 item 1: standard keyboard mode is the default (IME's own language switch
-    // is the only CN/EN gate). Compose mode stays as a fallback toggle via
-    // long-press on the top bar title (persistence arrives with item 6 settings).
     LaunchedEffect(composeFallback, composeController) {
         val c = composeController ?: return@LaunchedEffect
         if (composeFallback) c.startComposeMode() else c.stopComposeMode()
     }
 
-    fun dispatchKey(key: Int) {
-        val mods = stickyMods
-        stickyMods = 0
-        emulator?.dispatchKey(mods, key)
+    fun modActive(state: ModState) = state != ModState.OFF
+
+    fun consumeSticky() {
+        shiftState = if (shiftState == ModState.ARMED) ModState.OFF else shiftState
+        ctrlState = if (ctrlState == ModState.ARMED) ModState.OFF else ctrlState
+        altState = if (altState == ModState.ARMED) ModState.OFF else altState
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ServerBar(
-            displayName = serverName,
-            status = controller.connStatus,
-            entries = entries,
-            onSwitch = onSwitch,
-            onManage = onManage,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text("← list") }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "session $sessionId",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.pointerInput(Unit) {
-                        detectTapGestures(
-                            onLongPress = {
-                                composeFallback = !composeFallback
-                                Toast.makeText(
-                                    context,
-                                    if (composeFallback) "IME 備援：compose mode 開啟" else "IME：standard keyboard mode",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            },
-                        )
-                    },
-                )
-                Text(
-                    controller.status + (controller.seqInfo?.let { " · $it" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFAAAAAA),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    fun toggleMod(mod: ExtraKeyMod) {
+        val cur = when (mod) {
+            ExtraKeyMod.SHIFT -> shiftState
+            ExtraKeyMod.CTRL -> ctrlState
+            ExtraKeyMod.ALT -> altState
         }
+        val next = if (cur == ModState.OFF) ModState.ARMED else ModState.OFF
+        when (mod) {
+            ExtraKeyMod.SHIFT -> shiftState = next
+            ExtraKeyMod.CTRL -> ctrlState = next
+            ExtraKeyMod.ALT -> altState = next
+        }
+    }
+
+    fun lockMod(mod: ExtraKeyMod) {
+        val cur = when (mod) {
+            ExtraKeyMod.SHIFT -> shiftState
+            ExtraKeyMod.CTRL -> ctrlState
+            ExtraKeyMod.ALT -> altState
+        }
+        val next = if (cur == ModState.LOCKED) ModState.OFF else ModState.LOCKED
+        when (mod) {
+            ExtraKeyMod.SHIFT -> shiftState = next
+            ExtraKeyMod.CTRL -> ctrlState = next
+            ExtraKeyMod.ALT -> altState = next
+        }
+    }
+
+    fun sendSeq(seq: String) {
+        controller.sendText(
+            ExtraKeys.applyModifiers(
+                seq,
+                modActive(shiftState),
+                modActive(ctrlState),
+                modActive(altState),
+            ),
+        )
+        consumeSticky()
+    }
+
+    fun pasteClipboard() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+        val s = text?.toString()
+        if (s.isNullOrEmpty()) {
+            Toast.makeText(context, "剪貼簿是空的", Toast.LENGTH_SHORT).show()
+        } else {
+            controller.sendText(s)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(palette.uiBg)) {
+        // ---- top bar (rust-gui topbar alignment)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.uiSurface)
+                .border(1.dp, palette.uiBorder)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "← list",
+                color = palette.uiText,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clickable(onClick = onBack)
+                    .padding(4.dp),
+            )
+            val s = controller.sessionInfo
+            if (s != null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(palette.uiSurfaceElevated, RoundedCornerShape(10.dp))
+                        .border(1.dp, palette.uiBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    composeFallback = !composeFallback
+                                    Toast.makeText(
+                                        context,
+                                        if (composeFallback) "IME 備援：compose mode 開啟" else "IME：standard keyboard mode",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    val proc = if (s.alive) s.processTitle.ifBlank { "bash" } else "已結束"
+                    val managed = if (s.managed) " · z-tasks" else ""
+                    Text(
+                        "[${s.index}] ${displaySessionName(s)} · $proc$managed",
+                        color = palette.uiText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Text("session $sessionId", color = palette.uiMuted, fontSize = 12.sp)
+            }
+            Text(
+                "🖥 $serverName",
+                color = palette.uiText,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 90.dp).clickable { serverSheetOpen = true }.padding(2.dp),
+            )
+            Text(
+                "●",
+                color = connColor(controller.connStatus, palette),
+                fontSize = 11.sp,
+            )
+            Text(
+                "⌨",
+                color = if (extraLayout != ExtraKeysLayout.HIDDEN) palette.uiAccent else palette.uiText,
+                fontSize = 13.sp,
+                modifier = Modifier.clickable(onClick = onCycleExtraLayout).padding(4.dp),
+            )
+            Text(
+                "A+",
+                color = palette.uiText,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { onFontSizeDelta(1f) }.padding(4.dp),
+            )
+            Text(
+                "A-",
+                color = palette.uiText,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { onFontSizeDelta(-1f) }.padding(4.dp),
+            )
+            Text(
+                "📋",
+                color = palette.uiText,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { pasteClipboard() }.padding(4.dp),
+            )
+            Text(
+                "⚙",
+                color = palette.uiText,
+                fontSize = 13.sp,
+                modifier = Modifier.clickable(onClick = onSettings).padding(4.dp),
+            )
+        }
+
+        if (serverSheetOpen) {
+            ServerSheet(
+                entries = entries,
+                currentName = serverName,
+                onSwitch = { e -> serverSheetOpen = false; onSwitch(e) },
+                onManage = { serverSheetOpen = false; onManage() },
+                onSettings = { serverSheetOpen = false; onSettings() },
+                onDismiss = { serverSheetOpen = false },
+            )
+        }
+
         controller.lastError?.let { err ->
             Text(
                 err,
@@ -171,72 +298,96 @@ fun TerminalScreen(
                     terminalEmulator = em,
                     modifier = Modifier.fillMaxSize(),
                     initialFontSize = fontSizeSp.sp,
-                    backgroundColor = theme.composeBg(),
-                    foregroundColor = theme.composeFg(),
+                    backgroundColor = palette.termBg,
+                    foregroundColor = palette.termFg,
                     keyboardEnabled = !controller.readOnly,
                     showSoftKeyboard = !controller.readOnly,
                     standardKeyboardMode = !composeFallback,
                     onComposeControllerAvailable = { c -> composeController = c },
                 )
             } else {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    color = palette.uiAccent,
+                )
             }
         }
 
         if (!controller.readOnly) {
-            ExtraKeysRow(
-                stickyMods = stickyMods,
-                onToggleCtrl = { stickyMods = if (stickyMods and MOD_CTRL != 0) 0 else stickyMods or MOD_CTRL },
-                onToggleAlt = { stickyMods = if (stickyMods and MOD_ALT != 0) 0 else stickyMods or MOD_ALT },
-                onKey = { key -> dispatchKey(key) },
+            ExtraKeysBar(
+                layout = extraLayout,
+                shiftState = shiftState,
+                ctrlState = ctrlState,
+                altState = altState,
+                onSeq = ::sendSeq,
+                onMod = ::toggleMod,
+                onModLock = ::lockMod,
             )
         }
     }
 }
 
 @Composable
-private fun ExtraKeysRow(
-    stickyMods: Int,
-    onToggleCtrl: () -> Unit,
-    onToggleAlt: () -> Unit,
-    onKey: (Int) -> Unit,
+private fun ExtraKeysBar(
+    layout: ExtraKeysLayout,
+    shiftState: ModState,
+    ctrlState: ModState,
+    altState: ModState,
+    onSeq: (String) -> Unit,
+    onMod: (ExtraKeyMod) -> Unit,
+    onModLock: (ExtraKeyMod) -> Unit,
 ) {
-    Row(
+    val palette = LocalPalette.current
+    val rows = ExtraKeys.layoutRows(layout)
+    if (rows.isEmpty()) return
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .background(palette.uiSurface)
+            .border(1.dp, palette.uiBorder),
     ) {
-        KeyButton("ESC") { onKey(VTermKey.ESCAPE) }
-        KeyButton("TAB") { onKey(VTermKey.TAB) }
-        KeyButton("CTRL", active = stickyMods and MOD_CTRL != 0, onClick = onToggleCtrl)
-        KeyButton("ALT", active = stickyMods and MOD_ALT != 0, onClick = onToggleAlt)
-        KeyButton("←") { onKey(VTermKey.LEFT) }
-        KeyButton("↑") { onKey(VTermKey.UP) }
-        KeyButton("↓") { onKey(VTermKey.DOWN) }
-        KeyButton("→") { onKey(VTermKey.RIGHT) }
-    }
-}
-
-@Composable
-private fun KeyButton(
-    label: String,
-    active: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Button(
-        onClick = onClick,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            horizontal = 10.dp,
-            vertical = 6.dp,
-        ),
-        colors = if (active) {
-            ButtonDefaults.buttonColors(containerColor = Color(0xFF3D5A80))
-        } else {
-            ButtonDefaults.buttonColors()
-        },
-    ) {
-        Text(label, fontSize = 13.sp)
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                row.forEach { def ->
+                    val modState = when (def.modifier) {
+                        ExtraKeyMod.SHIFT -> shiftState
+                        ExtraKeyMod.CTRL -> ctrlState
+                        ExtraKeyMod.ALT -> altState
+                        null -> ModState.OFF
+                    }
+                    val active = modState != ModState.OFF
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 4.dp)
+                            .background(
+                                if (active) palette.uiAccent else palette.uiSurfaceElevated,
+                                RoundedCornerShape(4.dp),
+                            )
+                            .border(1.dp, palette.uiBorder, RoundedCornerShape(4.dp))
+                            .pointerInput(def) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (def.modifier != null) onMod(def.modifier)
+                                        else def.seq?.let(onSeq)
+                                    },
+                                    onLongPress = { def.modifier?.let(onModLock) },
+                                    onDoubleTap = { def.modifier?.let(onModLock) },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            def.label,
+                            fontSize = 11.5.sp,
+                            color = if (active) Color.Black else palette.uiText,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

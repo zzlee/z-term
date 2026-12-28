@@ -73,11 +73,17 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
         })
     }
 
-    fun createSession(onResult: (SessionInfo) -> Unit, onError: (Int?, String) -> Unit) {
+    fun createSession(
+        failsafe: Boolean,
+        cols: Int = 80,
+        rows: Int = 24,
+        onResult: (SessionInfo) -> Unit,
+        onError: (Int?, String) -> Unit,
+    ) {
         val body = JSONObject()
-            .put("failsafe", false)
-            .put("cols", 80)
-            .put("rows", 24)
+            .put("failsafe", failsafe)
+            .put("cols", cols)
+            .put("rows", rows)
             .toString()
             .toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url("${httpBase()}/api/sessions").apply {

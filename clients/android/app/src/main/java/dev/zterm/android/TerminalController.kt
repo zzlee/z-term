@@ -49,12 +49,16 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
     private var takenOver = false
 
     /** M1 item 6: applied at emulator creation and via applyThemeNow(). */
-    var theme: TerminalTheme? = null
+    var theme: ThemePalette? = null
 
     fun applyThemeNow() {
         val t = theme ?: return
-        emulator?.applyColorScheme(t.ansi, t.fg, t.bg)
+        emulator?.applyColorScheme(t.ansi, t.termFgInt(), t.termBgInt())
     }
+
+    /** Session metadata from the init message (top-bar pill). */
+    var sessionInfo by mutableStateOf<SessionInfo?>(null)
+        private set
 
     /** M1 item 5: proactively reconnect when the app returns to foreground. */
     fun proactiveReconnect() {
@@ -221,6 +225,7 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
             if (o.has("scrollbackStartSeq") && !o.isNull("scrollbackStartSeq")) o.getLong("scrollbackStartSeq") else null
 
         o.optJSONObject("session")?.let { sess ->
+            sessionInfo = SessionInfo.fromJson(sess)
             if (sess.optInt("cols", 0) > 0) initialCols = sess.getInt("cols")
             if (sess.optInt("rows", 0) > 0) initialRows = sess.getInt("rows")
             sessionCols = initialCols
@@ -298,13 +303,23 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
             maxScrollbackLines = SCROLLBACK_LINES,
         )
         emulator = em
-        theme?.let { em.applyColorScheme(it.ansi, it.fg, it.bg) }
+        theme?.let { em.applyColorScheme(it.ansi, it.termFgInt(), it.termBgInt()) }
         old?.close()
     }
 
     private fun sendInput(bytes: ByteArray) {
         if (readOnly) return
         val text = String(bytes, Charsets.UTF_8)
+        sendRaw(text)
+    }
+
+    /** Send raw text to the PTY (extra keys, paste). Gated in read-only mode. */
+    fun sendText(text: String) {
+        if (readOnly) return
+        sendRaw(text)
+    }
+
+    private fun sendRaw(text: String) {
         val msg = JSONObject().put("type", "input").put("data", text)
         ws?.send(msg.toString())
     }

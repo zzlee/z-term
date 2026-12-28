@@ -87,15 +87,16 @@ class SessionsController(private val client: ZTermClient) {
         )
     }
 
-    fun createSession(onDone: (String?) -> Unit) {
+    fun createSession(failsafe: Boolean = false, onDone: (String?) -> Unit) {
         client.createSession(
-            { _ ->
+            failsafe = failsafe,
+            onResult = { _ ->
                 main.post {
                     refresh()
                     onDone(null)
                 }
             },
-            { _, msg ->
+            onError = { _, msg ->
                 main.post { onDone(msg) }
             },
         )

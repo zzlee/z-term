@@ -4,15 +4,18 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -25,6 +28,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,11 +62,10 @@ data class ServerEntry(val name: String, val url: String)
 
 enum class ConnStatus { CONNECTED, RECONNECTING, DOWN, AUTH_REQUIRED }
 
-fun connColor(status: ConnStatus): Color = when (status) {
-    ConnStatus.CONNECTED -> Color(0xFF81C784)
-    ConnStatus.RECONNECTING -> Color(0xFFE5C07B)
-    ConnStatus.DOWN -> Color(0xFFE57373)
-    ConnStatus.AUTH_REQUIRED -> Color(0xFFE57373)
+/** rust-gui: connected = ui_accent, everything else = red. */
+fun connColor(status: ConnStatus, palette: ThemePalette): Color = when (status) {
+    ConnStatus.CONNECTED -> palette.uiAccent
+    else -> Color(0xFFEF5350)
 }
 
 // ---------------------------------------------------------------- keystore vault
@@ -218,6 +222,14 @@ class ServerPrefs(private val context: Context) {
 
     suspend fun setFontSizeSp(sp: Float) =
         withContext(Dispatchers.IO) { context.dataStore.edit { it[keyFontSize] = sp.toString() } }
+
+    private val keyExtraLayout = stringPreferencesKey("extra_keys_layout")
+
+    suspend fun extraLayout(): String? =
+        withContext(Dispatchers.IO) { context.dataStore.data.first()[keyExtraLayout] }
+
+    suspend fun setExtraLayout(name: String) =
+        withContext(Dispatchers.IO) { context.dataStore.edit { it[keyExtraLayout] = name } }
 }
 
 // ---------------------------------------------------------------- top bar + sheets
@@ -233,81 +245,96 @@ fun ServerBar(
     onSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalPalette.current
     var sheetOpen by remember { mutableStateOf(false) }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .background(palette.uiSurface, RoundedCornerShape(6.dp))
+            .border(1.dp, palette.uiBorder, RoundedCornerShape(6.dp))
             .clickable { sheetOpen = true }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("●", color = connColor(status), style = MaterialTheme.typography.bodySmall)
-        Text(
-            displayName,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
-        Text("▾", style = MaterialTheme.typography.bodySmall, color = Color(0xFFAAAAAA))
+        Text("🖥 $displayName", color = palette.uiText, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        Spacer(Modifier.weight(1f))
+        Text("●", color = connColor(status, palette), style = MaterialTheme.typography.bodySmall)
+        Text("▾", style = MaterialTheme.typography.bodySmall, color = palette.uiMuted)
     }
     if (sheetOpen) {
-        ModalBottomSheet(onDismissRequest = { sheetOpen = false }) {
-            Column(Modifier.padding(bottom = 24.dp)) {
+        ServerSheet(
+            entries = entries,
+            currentName = displayName,
+            onSwitch = { sheetOpen = false; onSwitch(it) },
+            onManage = { sheetOpen = false; onManage() },
+            onSettings = { sheetOpen = false; onSettings() },
+            onDismiss = { sheetOpen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ServerSheet(
+    entries: List<ServerEntry>,
+    currentName: String,
+    onSwitch: (ServerEntry) -> Unit,
+    onManage: () -> Unit,
+    onSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(bottom = 24.dp)) {
+            Text(
+                "最近伺服器",
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.uiText,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (entries.isEmpty()) {
                 Text(
-                    "最近伺服器",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    "（沒有伺服器）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.uiMuted,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                if (entries.isEmpty()) {
-                    Text(
-                        "（沒有伺服器）",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-                entries.forEach { e ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                sheetOpen = false
-                                onSwitch(e)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(e.name, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                e.url,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFAAAAAA),
-                                maxLines = 1,
-                            )
-                        }
-                        if (e.url == displayName) Text("✓", color = connColor(ConnStatus.CONNECTED))
+            }
+            entries.forEach { e ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSwitch(e) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(e.name, style = MaterialTheme.typography.bodyMedium, color = palette.uiText)
+                        Text(
+                            e.url,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.uiMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    if (e.name == currentName) {
+                        Text("✓", color = connColor(ConnStatus.CONNECTED, palette))
                     }
                 }
-                HorizontalDivider()
-                TextButton(
-                    onClick = {
-                        sheetOpen = false
-                        onManage()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("管理伺服器…")
-                }
-                TextButton(
-                    onClick = {
-                        sheetOpen = false
-                        onSettings()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("設定…")
-                }
+            }
+            HorizontalDivider(color = palette.uiBorder)
+            TextButton(
+                onClick = onManage,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("管理伺服器…", color = palette.uiText)
+            }
+            TextButton(
+                onClick = onSettings,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("設定…", color = palette.uiText)
             }
         }
     }
@@ -464,46 +491,52 @@ private fun TokenDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
-    theme: TerminalTheme,
+    palette: ThemePalette,
     fontSizeSp: Float,
     onClose: () -> Unit,
-    onTheme: (TerminalTheme) -> Unit,
+    onPalette: (ThemePalette) -> Unit,
     onFontSize: (Float) -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onClose) {
-        Column(Modifier.padding(bottom = 24.dp)) {
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+        ) {
             Text(
                 "設定",
                 style = MaterialTheme.typography.titleSmall,
+                color = palette.uiText,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             Text(
                 "主題",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFAAAAAA),
+                color = palette.uiMuted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             Themes.all.forEach { t ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onTheme(t) }
+                        .clickable { onPalette(t) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         Modifier
                             .size(14.dp)
-                            .background(t.composeBg(), MaterialTheme.shapes.extraSmall)
+                            .background(t.termBg, RoundedCornerShape(3.dp))
+                            .border(1.dp, palette.uiBorder, RoundedCornerShape(3.dp))
                     )
-                    Text(t.label, modifier = Modifier.weight(1f).padding(start = 8.dp))
-                    if (t.id == theme.id) Text("✓", color = Color(0xFF81C784))
+                    Text(t.label, modifier = Modifier.weight(1f).padding(start = 8.dp), color = palette.uiText)
+                    if (t.key == palette.key) Text("✓", color = palette.uiAccent)
                 }
             }
             Text(
                 "字級 ${fontSizeSp.toInt()} sp",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFAAAAAA),
+                color = palette.uiMuted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             Row(
@@ -511,13 +544,17 @@ fun SettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { onFontSize((fontSizeSp - 1).coerceAtLeast(8f)) }) { Text("−") }
-                Text("${fontSizeSp.toInt()} sp")
-                TextButton(onClick = { onFontSize((fontSizeSp + 1).coerceAtMost(20f)) }) { Text("＋") }
+                TextButton(onClick = { onFontSize((fontSizeSp - 1).coerceAtLeast(8f)) }) {
+                    Text("−", color = palette.uiText)
+                }
+                Text("${fontSizeSp.toInt()} sp", color = palette.uiText)
+                TextButton(onClick = { onFontSize((fontSizeSp + 1).coerceAtMost(20f)) }) {
+                    Text("＋", color = palette.uiText)
+                }
                 Text(
                     "（字級於下次開啟 terminal 生效）",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFAAAAAA),
+                    color = palette.uiMuted,
                 )
             }
         }
