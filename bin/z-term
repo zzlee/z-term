@@ -469,6 +469,11 @@ cmd_uninstall() {
   fi
 }
 
+cmd_version() {
+  ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ZTERM_APP_DIR/package.json" 2>/dev/null | head -1)
+  printf 'z-term %s\n' "${ver:-unknown}"
+}
+
 cmd_help() {
   cat <<'EOF'
 z-term — Termux-inspired WebUI terminal manager
@@ -489,6 +494,7 @@ Commands:
   mcp               Serve z-tasks session tools over stdio
   update            Download and install the latest version
   uninstall [--purge]  Remove z-term (--purge also deletes state and uploads)
+  version           Show z-term version (also -v / --version)
   help              Show this help message
 EOF
 }
@@ -511,6 +517,7 @@ case "$cmd" in
   logs) cmd_logs "$@" ;;
   update) cmd_update "$@" ;;
   uninstall) cmd_uninstall "$@" ;;
+  version|-v|--version) cmd_version ;;
   help|-h|--help) cmd_help ;;
   *)
     printf 'Unknown command: %s\n\n' "$cmd" >&2
