@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Spike/test convenience: override the server via launch extra.
         val extraUrl = intent.getStringExtra("serverUrl")?.takeIf { it.isNotBlank() }
+        val mockReview = intent.hasExtra("mockReview")
         setContent {
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
@@ -85,6 +86,9 @@ class MainActivity : ComponentActivity() {
                 onDispose { controller.stop() }
             }
             LaunchedEffect(controller.connStatus) { authStatus = controller.connStatus }
+            LaunchedEffect(Unit) {
+                if (mockReview) controller.injectMockReviewSessions()
+            }
 
             fun reloadTokens() {
                 scope.launch {

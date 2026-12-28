@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.widget.Toast
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,7 +157,7 @@ fun SessionListScreen(
             }
         }
 
-        val (personal, groups) = groupSessions(controller.sessions)
+        val (personal, groups) = groupSessions(controller.sessions + controller.mocks)
         val rows = buildList {
             personal.forEach { add(ListRow.Personal(it)) }
             groups.forEach { g ->
@@ -177,18 +179,24 @@ fun SessionListScreen(
             ) {
                 items(rows) { row ->
                     when (row) {
-                        is ListRow.Personal -> SessionCard(
-                            row.session,
-                            active = row.session.id == activeSessionId,
-                            onClick = { onOpenSession(row.session.id) },
-                            onLongClick = { menuSession = row.session },
-                        )
-                        is ListRow.Member -> SessionCard(
-                            row.session,
-                            active = row.session.id == activeSessionId,
-                            onClick = { onOpenSession(row.session.id) },
-                            onLongClick = { menuSession = row.session },
-                        )
+                        is ListRow.Personal -> Column {
+                            SessionCard(
+                                row.session,
+                                active = row.session.id == activeSessionId,
+                                onClick = { onOpenSession(row.session.id) },
+                                onLongClick = { menuSession = row.session },
+                            )
+                            ReviewStripFor(row.session, controller)
+                        }
+                        is ListRow.Member -> Column {
+                            SessionCard(
+                                row.session,
+                                active = row.session.id == activeSessionId,
+                                onClick = { onOpenSession(row.session.id) },
+                                onLongClick = { menuSession = row.session },
+                            )
+                            ReviewStripFor(row.session, controller)
+                        }
                         is ListRow.Header -> GroupHeader(row) { onToggleCollapse(row.group.key) }
                     }
                 }
@@ -278,6 +286,29 @@ fun SessionListScreen(
             },
         )
     }
+}
+
+@Composable
+private fun ReviewStripFor(session: SessionInfo, controller: SessionsController) {
+    if (!(session.managed && (session.reviewPending || session.review != null))) return
+    val context = LocalContext.current
+    ReviewStrip(
+        session = session,
+        onSubmit = { result, fb ->
+            controller.submitReview(session.id, result, fb) { code, msg ->
+                Toast.makeText(
+                    context,
+                    when {
+                        code == 409 -> "複核衝突：伺服器狀態已變，已重新整理"
+                        msg != null -> "複核失敗：$msg"
+                        else -> "複核已送出"
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
+        onError = { _, _ -> },
+    )
 }
 
 @Composable

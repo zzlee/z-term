@@ -278,6 +278,33 @@ fun TerminalScreen(
             )
         }
 
+        // M2 item 3: review strip for managed sessions (rust-gui draw_review_strip)
+        controller.sessionInfo?.let { si ->
+            if (si.managed && (si.reviewPending || si.review != null)) {
+                ReviewStrip(
+                    session = si,
+                    onSubmit = { result, fb ->
+                        client.postReview(
+                            si.id,
+                            result,
+                            fb,
+                            {
+                                Toast.makeText(context, "複核已送出", Toast.LENGTH_SHORT).show()
+                            },
+                            { code, msg ->
+                                Toast.makeText(
+                                    context,
+                                    if (code == 409) "複核衝突：伺服器狀態已變" else "複核失敗：$msg",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                        )
+                    },
+                    onError = { _, _ -> },
+                )
+            }
+        }
+
         if (controller.readOnly) {
             Text(
                 "桌面尺寸 ${controller.sessionCols}×${controller.sessionRows} — 點此接管操作",

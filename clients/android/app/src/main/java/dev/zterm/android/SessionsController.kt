@@ -55,6 +55,55 @@ class SessionsController(private val client: ZTermClient) {
         eventsWs = null
     }
 
+    // M2 item 3: mock managed sessions for review-strip verification when the
+    // server has no pending-review managed session (kept out of refresh()).
+    val mocks = mutableStateListOf<SessionInfo>()
+
+    fun injectMockReviewSessions() {
+        val mocks = listOf(
+            SessionInfo(
+                id = "mock-pending",
+                index = 991,
+                name = "[待複核] M2 mock · codex/abc",
+                oscTitle = null,
+                customName = false,
+                managed = true,
+                alive = true,
+                exitCode = null,
+                cols = 80,
+                rows = 24,
+                processTitle = "sh",
+                reviewPending = true,
+            ),
+            SessionInfo(
+                id = "mock-reviewed",
+                index = 992,
+                name = "[已驗收] M2 mock · codex/def",
+                oscTitle = null,
+                customName = false,
+                managed = true,
+                alive = true,
+                exitCode = null,
+                cols = 80,
+                rows = 24,
+                processTitle = "sh",
+                review = ReviewDecision("accepted", "LGTM — mock feedback"),
+            ),
+        )
+        for (m in mocks) if (this.mocks.none { it.id == m.id }) this.mocks.add(m)
+    }
+
+    // M2 item 3: review submit (refresh after success; errors surfaced to caller)
+    fun submitReview(id: String, result: String, feedback: String, onDone: (Int?, String?) -> Unit) {
+        client.postReview(
+            id,
+            result,
+            feedback,
+            { main.post { refresh(); onDone(null, null) } },
+            { code, msg -> main.post { onDone(code, msg) } },
+        )
+    }
+
     // M2 item 2: session management actions (refresh after each).
     fun renameSession(id: String, name: String, onDone: (String?) -> Unit) {
         client.renameSession(

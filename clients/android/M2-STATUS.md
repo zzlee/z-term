@@ -33,3 +33,24 @@ Unverified / deviations: A+/A- change `initialFontSize`, applied on next termina
 - Testing note: an early round of adb taps went to the wrong screen (device was inside session 80's read-only preview); the takeover guard blocked all input/resize, so the foreign session was untouched. Final verification used uiautomator bounds for dialog taps.
 
 ## Items 3–6 — not started
+
+## Item 3 — Review strip — DONE, verified
+
+- `ReviewStrip.kt`: port of rust-gui `draw_review_strip` — pending state shows a
+  feedback field (≤1000 chars enforced with inline warning + disabled submit) plus
+  ✓ 驗收通過 / ↺ 需要調整 buttons; decided state shows the state label in the task-state
+  color plus the feedback (single line, ellipsized). Buttons disable while a request
+  is in flight (with an 8s watchdog reset).
+- Mounted under qualifying rows on the list and under the top bar of the terminal
+  (terminal shows the strip only for managed sessions with reviewPending/review).
+- `POST /api/sessions/:id/review` wired through `SessionsController.submitReview`;
+  409 → 「複核衝突：伺服器狀態已變，已重新整理」, other errors → 「複核失敗：<msg>」.
+- `SessionInfo` gained `reviewPending`; `ReviewDecision` gained `feedback`.
+- No managed pending-review session exists on the server right now, so the UI path was
+  verified with injected mock sessions (`--es mockReview 1` launch extra; mocks live in
+  a separate list untouched by refresh()): `21_review_pending_mock.png` shows the pending
+  strip (field + both buttons), the ◈ review task glyph on the row, the group count
+  update, and the decided strip (已驗收 + feedback); `22_review_submit_error.png` shows
+  the submit-failure toast (HTTP 404 for the mock id) with buttons disabled in flight.
+- Not live-verified: the 409 conflict toast and a real successful review submit — both
+  need a server-side managed session in review state.

@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Subset of z-term SessionInfo used by the app. */
 data class Dispatcher(val agent: String, val sessionId: String, val label: String?)
 
-data class ReviewDecision(val result: String)
+data class ReviewDecision(val result: String, val feedback: String? = null)
 
 data class SessionInfo(
     val id: String,
@@ -23,6 +23,7 @@ data class SessionInfo(
     val tmux: Boolean = false,
     val dispatcher: Dispatcher? = null,
     val review: ReviewDecision? = null,
+    val reviewPending: Boolean = false,
 ) {
     /** Display name priority: customName's name > oscTitle > name. */
     val displayTitle: String
@@ -54,8 +55,12 @@ data class SessionInfo(
                 )
             },
             review = o.optJSONObject("review")?.let {
-                ReviewDecision(result = it.optString("result", ""))
+                ReviewDecision(
+                    result = it.optString("result", ""),
+                    feedback = it.optString("feedback").ifEmpty { null },
+                )
             },
+            reviewPending = o.optBoolean("reviewPending", false),
         )
     }
 }

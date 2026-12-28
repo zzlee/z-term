@@ -115,6 +115,15 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
         })
     }
 
+    fun postReview(id: String, result: String, feedback: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
+        val body = JSONObject()
+            .put("result", result)
+            .put("feedback", feedback)
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+        request("POST", "/api/sessions/$id/review", body, onResult, onError)
+    }
+
     /** M2 item 2: rename (PATCH), restart (POST …/restart), close (DELETE). */
     fun renameSession(id: String, name: String, onResult: () -> Unit, onError: (Int?, String) -> Unit) {
         val body = JSONObject().put("name", name).toString().toRequestBody("application/json".toMediaType())
