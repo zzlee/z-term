@@ -14,11 +14,17 @@ import java.io.IOException
  * Minimal z-term HTTP client. The base URL may be changed at runtime by the
  * spike UI (creates a new ZTermClient instance instead of mutating this one).
  */
-class ZTermClient(val baseUrl: String) {
+class ZTermClient(val baseUrl: String, val token: String? = null) {
 
     val http: OkHttpClient = OkHttpClient.Builder()
         .retryOnConnectionFailure(true)
         .build()
+
+    /** WebSocket request builder with Bearer auth when a token is set. */
+    fun wsRequest(url: String): Request.Builder =
+        Request.Builder().url(url).apply {
+            if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
+        }
 
     fun normalized(): String = baseUrl.trim().trimEnd('/')
 
@@ -36,14 +42,16 @@ class ZTermClient(val baseUrl: String) {
         }
     }
 
-    fun fetchSessions(onResult: (List<SessionInfo>) -> Unit, onError: (String) -> Unit) {
-        val request = Request.Builder().url("${httpBase()}/api/sessions").get().build()
+    fun fetchSessions(onResult: (List<SessionInfo>) -> Unit, onError: (Int?, String) -> Unit) {
+        val request = Request.Builder().url("${httpBase()}/api/sessions").apply {
+            if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
+        }.get().build()
         http.newCall(request).enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     val body = it.body?.string()
                     if (!it.isSuccessful || body == null) {
-                        onError("HTTP ${it.code}")
+                        onError(it.code, "HTTP ${it.code}")
                         return
                     }
                     try {
@@ -54,31 +62,33 @@ class ZTermClient(val baseUrl: String) {
                         }
                         onResult(list)
                     } catch (e: Exception) {
-                        onError("parse: ${e.message}")
+                        onError(null, "parse: ${e.message}")
                     }
                 }
             }
 
             override fun onFailure(call: Call, e: IOException) {
-                onError(e.message ?: "io error")
+                onError(null, e.message ?: "io error")
             }
         })
     }
 
-    fun createSession(onResult: (SessionInfo) -> Unit, onError: (String) -> Unit) {
+    fun createSession(onResult: (SessionInfo) -> Unit, onError: (Int?, String) -> Unit) {
         val body = JSONObject()
             .put("failsafe", false)
             .put("cols", 80)
             .put("rows", 24)
             .toString()
             .toRequestBody("application/json".toMediaType())
-        val request = Request.Builder().url("${httpBase()}/api/sessions").post(body).build()
+        val request = Request.Builder().url("${httpBase()}/api/sessions").apply {
+            if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
+        }.post(body).build()
         http.newCall(request).enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     val text = it.body?.string()
                     if (!it.isSuccessful || text == null) {
-                        onError("HTTP ${it.code}")
+                        onError(it.code, "HTTP ${it.code}")
                         return
                     }
                     try {
@@ -87,13 +97,13 @@ class ZTermClient(val baseUrl: String) {
                         val obj = root.optJSONObject("session") ?: root
                         onResult(SessionInfo.fromJson(obj))
                     } catch (e: Exception) {
-                        onError("parse: ${e.message}")
+                        onError(null, "parse: ${e.message}")
                     }
                 }
             }
 
             override fun onFailure(call: Call, e: IOException) {
-                onError(e.message ?: "io error")
+                onError(null, e.message ?: "io error")
             }
         })
     }

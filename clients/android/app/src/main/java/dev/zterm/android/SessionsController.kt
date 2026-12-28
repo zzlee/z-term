@@ -23,11 +23,16 @@ class SessionsController(private val client: ZTermClient) {
         private set
     var eventsLive by mutableStateOf(false)
         private set
+    var connStatus by mutableStateOf(ConnStatus.RECONNECTING)
+        private set
+    var refreshing by mutableStateOf(false)
+        private set
 
     private val main = Handler(Looper.getMainLooper())
     private var eventsWs: WebSocket? = null
     private var stopped = false
     private var polling = false
+    private var eventsAttempt = 0
     private val pollTick = object : Runnable {
         override fun run() {
             if (stopped || !polling) return
@@ -50,11 +55,20 @@ class SessionsController(private val client: ZTermClient) {
         eventsWs = null
     }
 
+    /** M1 item 5: resume from background without waiting for the events retry. */
+    fun proactiveReconnect() {
+        if (stopped) return
+        if (!eventsLive && eventsWs == null) connectEvents()
+        refresh()
+    }
+
     fun refresh() {
+        refreshing = true
         client.fetchSessions(
             { list ->
                 if (stopped) return@fetchSessions
                 main.post {
+                    refreshing = false
                     sessions.clear()
                     sessions.addAll(list)
                     if (!eventsLive) {
@@ -62,10 +76,12 @@ class SessionsController(private val client: ZTermClient) {
                     }
                 }
             },
-            { err ->
+            { code, msg ->
                 if (stopped) return@fetchSessions
                 main.post {
-                    if (!eventsLive) statusText = "fetch error: $err"
+                    refreshing = false
+                    connStatus = if (code == 401) ConnStatus.AUTH_REQUIRED else ConnStatus.DOWN
+                    if (!eventsLive) statusText = "fetch error: $msg"
                 }
             },
         )
@@ -79,16 +95,17 @@ class SessionsController(private val client: ZTermClient) {
                     onDone(null)
                 }
             },
-            { err ->
-                main.post { onDone(err) }
+            { _, msg ->
+                main.post { onDone(msg) }
             },
         )
     }
 
     private fun connectEvents() {
+        if (eventsWs != null) return
         val url = "${client.wsBase()}/ws/events"
         eventsWs = client.http.newWebSocket(
-            Request.Builder().url(url).build(),
+            client.wsRequest(url).build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
@@ -102,6 +119,8 @@ class SessionsController(private val client: ZTermClient) {
                         main.post {
                             if (stopped) return@post
                             eventsLive = true
+                            connStatus = ConnStatus.CONNECTED
+                            eventsAttempt = 0
                             polling = false
                             main.removeCallbacks(pollTick)
                             sessions.clear()
@@ -127,12 +146,19 @@ class SessionsController(private val client: ZTermClient) {
     private fun onEventsDown(reason: String) {
         if (stopped) return
         eventsLive = false
+        connStatus = ConnStatus.RECONNECTING
         eventsWs = null
         statusText = "events down ($reason), polling"
         if (!polling) {
             polling = true
             main.postDelayed(pollTick, 1000)
         }
+        // M1 item 5: backoff reconnect for the events socket itself.
+        val delay = minOf(15_000L, 1_000L * (1 shl minOf(eventsAttempt, 4)))
+        eventsAttempt++
+        main.postDelayed({
+            if (!stopped && !eventsLive && eventsWs == null) connectEvents()
+        }, delay)
     }
 
     private companion object {

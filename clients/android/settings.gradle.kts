@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "zterm-android"
 include(":app")
+include(":termlib")

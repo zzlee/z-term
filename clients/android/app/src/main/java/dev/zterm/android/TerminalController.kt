@@ -35,6 +35,41 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
         private set
     var seqInfo by mutableStateOf<String?>(null)
         private set
+    var connStatus by mutableStateOf(ConnStatus.RECONNECTING)
+        private set
+
+    // M1 item 4: takeover guard. Desktop-sized sessions open read-only
+    // (no keyboard, no input, no resize) until the user taps to take over.
+    var readOnly by mutableStateOf(false)
+        private set
+    var sessionCols by mutableStateOf(80)
+        private set
+    var sessionRows by mutableStateOf(24)
+        private set
+    private var takenOver = false
+
+    /** M1 item 6: applied at emulator creation and via applyThemeNow(). */
+    var theme: TerminalTheme? = null
+
+    fun applyThemeNow() {
+        val t = theme ?: return
+        emulator?.applyColorScheme(t.ansi, t.fg, t.bg)
+    }
+
+    /** M1 item 5: proactively reconnect when the app returns to foreground. */
+    fun proactiveReconnect() {
+        if (closed) return
+        // Never race a live socket or a connect already in flight; the normal
+        // retry loop covers those.
+        if (ws != null || connectScheduled) return
+        status = "proactive reconnect"
+        connect()
+    }
+
+    fun takeOver() {
+        takenOver = true
+        readOnly = false
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private var ws: WebSocket? = null
@@ -42,6 +77,7 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
     private var lastSeq: Long? = null
     private var replaying = false
     private var reconnectAttempt = 0
+    private var connectScheduled = false
     private var lastMessageAt = 0L
     private var pingTask: Runnable? = null
     private var initialCols = 80
@@ -64,6 +100,7 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
 
     private fun connect() {
         if (closed) return
+        connectScheduled = false
         val since = lastSeq
         val url = buildString {
             append(client.wsBase())
@@ -74,12 +111,14 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
         status = if (since == null) "connecting" else "reconnecting (since=$since)"
         lastMessageAt = System.currentTimeMillis()
         ws = client.http.newWebSocket(
-            Request.Builder().url(url).build(),
+            client.wsRequest(url).build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     main.post {
                         if (closed) return@post
                         reconnectAttempt = 0
+                        connStatus = ConnStatus.CONNECTED
+                        lastError = null
                         status = "connected"
                         startPing()
                         emulator?.let { sendResize(it.dimensions) }
@@ -91,7 +130,10 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    main.post { onDrop("failure: ${t.message}") }
+                    main.post {
+                        if (response?.code == 401) connStatus = ConnStatus.AUTH_REQUIRED
+                        onDrop("failure: ${t.message}")
+                    }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -104,11 +146,13 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
     private fun onDrop(reason: String) {
         stopPing()
         if (closed) return
+        if (connStatus != ConnStatus.AUTH_REQUIRED) connStatus = ConnStatus.RECONNECTING
         ws = null
         lastError = reason
         val delay = minOf(5000L, 500L * (1 shl minOf(reconnectAttempt, 3)))
         reconnectAttempt++
         status = "disconnected ($reason), retry in ${delay}ms"
+        connectScheduled = true
         main.postDelayed({ connect() }, delay)
     }
 
@@ -120,6 +164,7 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
         lastSeq = null
         lastError = cause
         status = "resync ($cause)"
+        connectScheduled = true
         main.postDelayed({ connect() }, 200)
     }
 
@@ -178,6 +223,9 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
         o.optJSONObject("session")?.let { sess ->
             if (sess.optInt("cols", 0) > 0) initialCols = sess.getInt("cols")
             if (sess.optInt("rows", 0) > 0) initialRows = sess.getInt("rows")
+            sessionCols = initialCols
+            sessionRows = initialRows
+            if (initialCols >= DESKTOP_COLS && !takenOver) readOnly = true
         }
 
         val prev = lastSeq
@@ -250,16 +298,19 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
             maxScrollbackLines = SCROLLBACK_LINES,
         )
         emulator = em
+        theme?.let { em.applyColorScheme(it.ansi, it.fg, it.bg) }
         old?.close()
     }
 
     private fun sendInput(bytes: ByteArray) {
+        if (readOnly) return
         val text = String(bytes, Charsets.UTF_8)
         val msg = JSONObject().put("type", "input").put("data", text)
         ws?.send(msg.toString())
     }
 
     private fun sendResize(dims: TerminalDimensions) {
+        if (readOnly) return
         val msg = JSONObject()
             .put("type", "resize")
             .put("cols", dims.columns)
@@ -271,5 +322,8 @@ class TerminalController(private val client: ZTermClient, val sessionId: String)
         const val SCROLLBACK_LINES = 2000
         const val PING_INTERVAL_MS = 20_000L
         const val WATCHDOG_MS = 60_000L
+
+        /** Sessions at least this many columns wide are treated as desktop-sized. */
+        const val DESKTOP_COLS = 100
     }
 }
