@@ -1,6 +1,6 @@
 # M2 STATUS — Android GUI (clients/android)
 
-Branch: `feat/android-gui` (no push, no merge). Device: Redmi Note 12 Pro (22101316G), Android 14, adb over LAN/tailnet.
+Branch: `feat/android-gui` (pushed through `424e9d7`; no merge). Device: Redmi Note 12 Pro (22101316G), Android 14, adb over LAN/tailnet.
 Brief: `~/android-dev/m2-brief.md`. M1 state: `M1-STATUS.md`. Evidence: `docs/m2-shots/`.
 Constraints honored: server/daemon not restarted; other live sessions untouched (tests use self-created sessions, cleaned up); shutdown never executed against the real server.
 
@@ -348,3 +348,25 @@ Server/daemon keep the `failsafe` field untouched (snapshots, old clients,
   `createSession` keeps sending `failsafe: false`. `node --check` + static
   serve check (index/app.js 200, zero failsafe refs in served HTML).
 - Pushed: `baf9225..b8d71af` on `feat/android-gui` (restart + failsafe commits).
+
+## Launcher icon parity with WebUI (2026-12-29, user request)
+
+App shipped with no `android:icon` — launcher showed the stock Android robot.
+Built an adaptive icon from `public/icons/icon.svg` / `icon-512.png` (`424e9d7`):
+
+- **background**: solid `#0d0d0d` (the SVG's inner panel color) via
+  `values/ic_launcher_background.xml`.
+- **foreground**: green `$_` glyph extracted from `icon-512.png` by green-channel
+  dominance (PIL), anti-aliased alpha re-mapped from channel intensity, recolored
+  to `#4caf50`; placed at ~52% of the 108dp canvas (max glyph dim 56/108dp) so it
+  stays inside the safe zone under circular/squircle/rounded masks. Exported per
+  density mdpi–xxxhdpi as `ic_launcher_foreground.png`.
+- **monochrome**: same geometry, white — for Android 13+ themed icons.
+- `mipmap-anydpi-v26/ic_launcher.xml` wires the three layers; minSdk 26 means no
+  legacy PNG fallbacks are needed.
+- Dark glyph on dark panel keeps WebUI parity; the icon carries its own panel so
+  it reads on light and dark wallpapers alike, and stays distinct from neighbors
+  (e.g. llm-gateway's blue prompt).
+- Device-verified: home screen (`48_icon_home.png`) and 應用程式資訊 (`49_icon_appinfo.png`)
+  both show the new icon after `install -r`.
+- Pushed: `424e9d7` on `feat/android-gui`.
