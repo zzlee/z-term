@@ -14,6 +14,8 @@ import org.connectbot.terminal.CursorStyle
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
+import org.connectbot.terminal.MouseWheel
+import org.connectbot.terminal.VTermKey
 import org.json.JSONObject
 
 /**
@@ -350,6 +352,27 @@ class TerminalController(
     fun sendText(text: String) {
         if (readOnly) return
         sendRaw(text)
+    }
+
+    /** M2 fix: TUI scroll — page keys for alternate-screen sessions without mouse tracking. */
+    fun sendPageKey(key: Int) {
+        if (readOnly) return
+        val seq = when (key) {
+            VTermKey.PAGEUP -> "\u001B[5~"
+            VTermKey.PAGEDOWN -> "\u001B[6~"
+            else -> return
+        }
+        sendRaw(seq)
+    }
+
+    /** M2 fix: TUI scroll — mouse wheel at the touched cell, SGR or X10 per session mouse mode. */
+    fun sendMouseWheel(col: Int, row: Int, down: Boolean) {
+        if (readOnly) return
+        val em = emulator ?: return
+        val x = (col + 1).coerceIn(1, 223)
+        val y = (row + 1).coerceIn(1, 223)
+        val bytes = if (em.mouseSgrEncoding) MouseWheel.sgr(x, y, down) else MouseWheel.x10(x, y, down)
+        sendRaw(String(bytes, Charsets.US_ASCII))
     }
 
     private fun sendRaw(text: String) {

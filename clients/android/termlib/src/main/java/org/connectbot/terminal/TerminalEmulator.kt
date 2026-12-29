@@ -111,6 +111,12 @@ sealed interface TerminalEmulator : AutoCloseable {
      */
     fun writeInput(buffer: ByteBuffer, length: Int)
 
+    /** M2 fix: true while the session has DEC mouse tracking (?1000/1002/1003) set. */
+    val mouseTrackingEnabled: Boolean
+
+    /** M2 fix: true while SGR extended coordinates (?1006) are set. */
+    val mouseSgrEncoding: Boolean
+
     /**
      * Resize the terminal.
      */
@@ -554,6 +560,15 @@ internal class TerminalEmulatorImpl(
 
     @Volatile private var isAltScreenActive = false
 
+    /** M2 fix: DEC mouse tracking modes (?1000/1002/1003, SGR ?1006) seen on output. */
+    private val mouseModeTracker = MouseModeTracker()
+
+    /** True while the session has any mouse tracking mode set. */
+    override val mouseTrackingEnabled: Boolean get() = mouseModeTracker.tracking
+
+    /** True while SGR extended coordinates (?1006) are set. */
+    override val mouseSgrEncoding: Boolean get() = mouseModeTracker.sgrEncoding
+
     private val scrollback = ScrollbackHistory(limit = maxScrollbackLines)
 
     // Fixed-capacity direct scratch, independent of screen dimensions.
@@ -634,6 +649,7 @@ internal class TerminalEmulatorImpl(
      */
     override fun writeInput(data: ByteArray, offset: Int, length: Int): Unit = synchronized(damageLock) {
         checkNotClosed()
+        mouseModeTracker.feed(data, offset, length)
         terminalNative.writeInput(data, offset, length)
     }
 
@@ -642,6 +658,7 @@ internal class TerminalEmulatorImpl(
      */
     override fun writeInput(buffer: ByteBuffer, length: Int): Unit = synchronized(damageLock) {
         checkNotClosed()
+        mouseModeTracker.feedBuffer(buffer, buffer.position(), length)
         terminalNative.writeInput(buffer, length)
     }
 

@@ -140,6 +140,7 @@ private enum class GestureType {
     Undetermined,
     Scroll,
     Page,
+    MouseWheel,
     Selection,
     Zoom,
     HandleDrag,
@@ -313,9 +314,16 @@ private const val DOUBLE_UNDERLINE_SPACING = 2f
  * @param selectionForegroundColor Optional fixed selection foreground, with black as the fixed-color fallback.
  * @param delKeyMode How the backspace/delete keys should map to terminal characters
  * @param onPageGesture Optional callback receiving VTermKey.PAGEUP or VTermKey.PAGEDOWN for vertical
- *                      drags starting in the left third, once per five measured text rows. Null keeps
- *                      normal scrollback everywhere. Selection and pinch zoom take priority; paging
- *                      does not scroll local history or fling. Upward drags emit PAGEDOWN.
+ *                      drags while the session is on the alternate screen without mouse tracking
+ *                      (TUIs such as vim/less without mouse mode), once per five measured text
+ *                      rows, anywhere on the surface. Null keeps normal scrollback everywhere.
+ *                      Selection and pinch zoom take priority; paging does not scroll local
+ *                      history or fling. Upward drags emit PAGEDOWN.
+ * @param onMouseWheel Optional callback (0-based col, 0-based row, wheelDown) receiving one event
+ *                      per text row of vertical drag while the session has DEC mouse tracking
+ *                      enabled (?1000/1002/1003). Upward drags send wheel-down. Takes priority
+ *                      over paging and local scrollback so TUIs with mouse mode scroll their own
+ *                      content. Null keeps normal scrollback everywhere.
  * @param onInterceptKey Optional callback to intercept raw Compose KeyEvents before the terminal emulator handles them. Return true to consume the event.
  * @param accessibilityOptions Preferences for feedback, initial accessibility focus, and visible review controls.
  * @param onAccessibilityControllerAvailable Receives main-thread controls for frozen output review.
@@ -349,6 +357,7 @@ fun Terminal(
     onInterceptKey: ((ComposeKeyEvent) -> Boolean)? = null,
     resizeSuspended: Boolean = false,
     onPageGesture: ((Int) -> Unit)? = null,
+    onMouseWheel: ((Int, Int, Boolean) -> Unit)? = null,
     accessibilityOptions: TerminalAccessibilityOptions = TerminalAccessibilityOptions(),
     onAccessibilityControllerAvailable: ((TerminalAccessibilityController) -> Unit)? = null,
     accessibilityState: TerminalAccessibilityState? = null,
@@ -387,6 +396,7 @@ fun Terminal(
         delKeyMode = delKeyMode,
         resizeSuspended = resizeSuspended,
         onPageGesture = onPageGesture,
+        onMouseWheel = onMouseWheel,
         accessibilityOptions = accessibilityOptions,
         onAccessibilityControllerAvailable = onAccessibilityControllerAvailable,
         accessibilityState = accessibilityState,
@@ -423,6 +433,7 @@ fun Terminal(
     onInterceptKey: ((ComposeKeyEvent) -> Boolean)? = null,
     resizeSuspended: Boolean = false,
     onPageGesture: ((Int) -> Unit)? = null,
+    onMouseWheel: ((Int, Int, Boolean) -> Unit)? = null,
 ) {
     Terminal(
         terminalEmulator = terminalEmulator,
@@ -451,6 +462,7 @@ fun Terminal(
         onInterceptKey = onInterceptKey,
         resizeSuspended = resizeSuspended,
         onPageGesture = onPageGesture,
+        onMouseWheel = onMouseWheel,
         accessibilityOptions = TerminalAccessibilityOptions(),
     )
 }
@@ -492,6 +504,7 @@ internal fun TerminalWithAccessibility(
     delKeyMode: DelKeyMode = DelKeyMode.Delete,
     resizeSuspended: Boolean = false,
     onPageGesture: ((Int) -> Unit)? = null,
+    onMouseWheel: ((Int, Int, Boolean) -> Unit)? = null,
     accessibilityOptions: TerminalAccessibilityOptions = TerminalAccessibilityOptions(),
     onAccessibilityControllerAvailable: ((TerminalAccessibilityController) -> Unit)? = null,
     accessibilityState: TerminalAccessibilityState? = null,
@@ -510,6 +523,7 @@ internal fun TerminalWithAccessibility(
 
     // Remember updated callbacks to avoid stale lambdas inside pointerInput
     val currentOnPageGesture by rememberUpdatedState(onPageGesture)
+    val currentOnMouseWheel by rememberUpdatedState(onMouseWheel)
     val currentOnTerminalTap by rememberUpdatedState(onTerminalTap)
     val currentOnHyperlinkClick by rememberUpdatedState(onHyperlinkClick)
     val currentOnInterceptKey by rememberUpdatedState(onInterceptKey)
@@ -1473,8 +1487,16 @@ internal fun TerminalWithAccessibility(
                             var initialScrollOffset = 0f
                             var singleTouch = true
                             var pendingPageDrag = 0f
+                            var wheelDrag = 0f
+                            // M2 fix: TUI scroll routing. Mouse tracking wins (SGR/X10 wheel);
+                            // otherwise an alternate screen pages via PAGEUP/PAGEDOWN anywhere
+                            // on the surface; plain shells keep local scrollback drags.
+                            val mouseWheelCandidate = currentOnMouseWheel != null &&
+                                terminalEmulator.mouseTrackingEnabled &&
+                                selectionManager.mode == SelectionMode.NONE
                             val pagingCandidate = currentOnPageGesture != null &&
-                                down.position.x <= size.width / 3f &&
+                                !mouseWheelCandidate &&
+                                screenState.snapshot.alternateScreen &&
                                 selectionManager.mode == SelectionMode.NONE
 
                             // 4. Main event loop
@@ -1523,18 +1545,20 @@ internal fun TerminalWithAccessibility(
 
                                         if (!isGracePeriod && panAccumulator.getDistanceSquared() > touchSlopSquared) {
                                             longPressJob?.cancel()
-                                            gestureType = if (pagingCandidate && singleTouch &&
-                                                currentOnPageGesture != null &&
-                                                abs(panAccumulator.y) > abs(panAccumulator.x)
-                                            ) {
-                                                GestureType.Page
-                                            } else {
-                                                GestureType.Scroll
+                                            gestureType = when {
+                                                mouseWheelCandidate && singleTouch &&
+                                                    abs(panAccumulator.y) > abs(panAccumulator.x) -> GestureType.MouseWheel
+                                                pagingCandidate && singleTouch &&
+                                                    abs(panAccumulator.y) > abs(panAccumulator.x) -> GestureType.Page
+                                                else -> GestureType.Scroll
                                             }
                                             isUserScrolling = gestureType == GestureType.Scroll
                                             if (gestureType == GestureType.Page) {
                                                 // Include movement accumulated during touch slop and the zoom grace period.
                                                 pendingPageDrag = -panAccumulator.y + dragAmount.y
+                                            }
+                                            if (gestureType == GestureType.MouseWheel) {
+                                                wheelDrag = -panAccumulator.y + dragAmount.y
                                             }
                                             // Adjust initialScrollOffset so (initial + panAccumulator) matches current offset
                                             initialScrollOffset = scrollOffset.value - panAccumulator.y
@@ -1561,6 +1585,24 @@ internal fun TerminalWithAccessibility(
                                                     )
                                                 }
                                                 pendingPageDrag -= pages * step
+                                            }
+                                        }
+
+                                        GestureType.MouseWheel -> {
+                                            // One wheel event per text row of drag, at the finger's cell.
+                                            if (singleTouch) {
+                                                wheelDrag -= dragAmount.y
+                                                val ticks = (wheelDrag / baseCharHeight).toInt()
+                                                if (ticks != 0) {
+                                                    val col = (change.position.x / baseCharWidth).toInt()
+                                                        .coerceIn(0, screenState.snapshot.cols - 1)
+                                                    val row = (change.position.y / baseCharHeight).toInt()
+                                                        .coerceIn(0, screenState.snapshot.rows - 1)
+                                                    repeat(abs(ticks)) {
+                                                        currentOnMouseWheel?.invoke(col, row, ticks > 0)
+                                                    }
+                                                    wheelDrag -= ticks * baseCharHeight
+                                                }
                                             }
                                         }
 

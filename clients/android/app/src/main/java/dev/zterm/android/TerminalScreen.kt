@@ -457,6 +457,11 @@ fun TerminalScreen(
                         Toast.makeText(context, "開啟連結：$url", Toast.LENGTH_SHORT).show()
                     },
                     onPasteRequest = { pasteClipboard() },
+                    // M2 fix: TUI scroll — mouse tracking sends wheel events, alternate
+                    // screen without mouse tracking sends page keys; plain shells keep
+                    // local scrollback drags (termlib gesture routing).
+                    onPageGesture = { key -> controller.sendPageKey(key) },
+                    onMouseWheel = { col, row, down -> controller.sendMouseWheel(col, row, down) },
                 )
             } else {
                 CircularProgressIndicator(
