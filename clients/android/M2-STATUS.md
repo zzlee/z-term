@@ -1,6 +1,6 @@
 # M2 STATUS — Android GUI (clients/android)
 
-Branch: `feat/android-gui` (pushed through `424e9d7`; no merge). Device: Redmi Note 12 Pro (22101316G), Android 14, adb over LAN/tailnet.
+Branch: `feat/android-gui` (pushed through `60b6be9`; no merge). Device: Redmi Note 12 Pro (22101316G), Android 14, adb over LAN/tailnet.
 Brief: `~/android-dev/m2-brief.md`. M1 state: `M1-STATUS.md`. Evidence: `docs/m2-shots/`.
 Constraints honored: server/daemon not restarted; other live sessions untouched (tests use self-created sessions, cleaned up); shutdown never executed against the real server.
 
@@ -370,3 +370,32 @@ Built an adaptive icon from `public/icons/icon.svg` / `icon-512.png` (`424e9d7`)
 - Device-verified: home screen (`48_icon_home.png`) and 應用程式資訊 (`49_icon_appinfo.png`)
   both show the new icon after `install -r`.
 - Pushed: `424e9d7` on `feat/android-gui`.
+
+## TUI touch scroll fix (2026-12-29, user report: [94]/[98] codex can't scroll)
+
+Root cause: touch drag only moved the local scrollback, which is empty on the
+alternate screen — TUI sessions (codex/vim/less) had no scroll path at all.
+The old page-key gesture existed but was left-third-only and unwired.
+
+Fix (`60b6be9`), gesture routing by session state in termlib `Terminal.kt`:
+
+- **Mouse tracking set** (?1000/1002/1003): one wheel event per text row at
+  the touched cell, SGR (`CSI < 64|65 ; x ; y M`) or legacy X10 encoding per
+  the session's ?1006 — parity with rust-gui's WheelUp/WheelDown (64/65).
+- **Alternate screen, no mouse tracking**: PAGEUP/PAGEDOWN anywhere on the
+  surface (old gesture: left third only), one key per five rows.
+- **Otherwise**: unchanged local scrollback drag (plain shells, read-only
+  preview).
+- Selection (long-press) and pinch zoom keep priority; multi-touch stops wheel
+  mid-gesture like paging did.
+- New `MouseModeTracker` (termlib): chunk-safe incremental scanner on the
+  output stream — libvterm eats ?1000/?1006 internally and exposes nothing to
+  Kotlin, and WS frames can split escapes anywhere. Exposed as
+  `TerminalEmulator.mouseTrackingEnabled` / `mouseSgrEncoding`.
+- App wiring: `TerminalController.sendPageKey` / `sendMouseWheel` (read-only
+  gated); `TerminalScreen` passes `onPageGesture` + `onMouseWheel`.
+
+Status: build + 46/46 unit tests (14 new `MouseModeTrackerTest`).
+**Device swipe verification PENDING** — Wi-Fi adb off the evening of 12-29;
+retry next day with self-created TUI sessions (less / vim mouse=a) + plain
+shell, before/after swipe screenshots. Existing sessions 68/94/98/102 untouched.
