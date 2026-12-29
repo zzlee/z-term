@@ -220,3 +220,27 @@ completed in sync).
   - `39_fix_manage_server_token.png` 管理伺服器: 權杖 / 編輯 / 刪除 / ＋ 新增伺服器.
 - 「Device verification queue」 items (share paste / OSC 52 / URL tap / takeover regression)
   remain PENDING — not covered by this fix round.
+
+## Terminal padding fix (2026-12-29, user feedback round 2)
+
+User: 「畫面太偏左，每一行第一個字母都被切掉，希望留點空間」 plus a check that list
+rows are not flush either. Same branch, not pushed/merged, server/daemon untouched.
+
+- **Root cause**: termlib draws the cell grid from x=0 and the app gave the terminal
+  view zero horizontal padding, so column 0 sat on the physical screen edge (leftmost
+  ink pixels clipped by the edge/rounding) — "too far left, first letter cut".
+- **Fix (app-side only, termlib untouched)**: `TerminalScreen.kt` now wraps the
+  `Terminal` composable in a `Box` with `.background(palette.termBg).padding(horizontal
+  = 8.dp)`. The terminal surface color extends under the margins; termlib measures the
+  INNER width, so `charsPerDimension` (floor) derives cols from the padded width and the
+  resize handshake stays correct — no clipped text on either side. 8dp matches the rest
+  of the app chrome (list root, top bar, ops row are all 8dp).
+- **List page checked**: row heads sit 16dp from the edge (8dp root + 8dp card padding),
+  not flush — left unchanged.
+- **Verification**: `./gradlew :app:assembleDebug :app:testDebugUnitTest` BUILD
+  SUCCESSFUL, 18/18 tests pass; installed on Redmi Note 12 Pro (adb :35627). Session 21
+  (bill-dev) PTY meta tracked the inner width exactly: 41 cols before the fix → 40 at a
+  6dp trial → **39x37 at 8dp**. Full-width 39-char lines fit edge-to-edge, wrapped
+  continuations complete (command line wraps after 39 cols; 50-char output wraps 39+11),
+  first char of every row fully visible with margin. Shots: `40_fix_term_padding.png`
+  (terminal, full-line text), `41_fix_list_cols.png` (list, 39x37 meta).

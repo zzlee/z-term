@@ -367,7 +367,17 @@ fun TerminalScreen(
             )
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // M2 fix (user feedback 2026-12-29): terminal text was flush against the
+        // screen edge (first column clipped / "too far left"). The padded wrapper
+        // keeps the terminal surface color under the margins; termlib measures the
+        // INNER width, so cols/resize stay correct and nothing is clipped.
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(palette.termBg)
+                .padding(horizontal = 8.dp),
+        ) {
             val em = emulator
             if (em != null) {
                 Terminal(
