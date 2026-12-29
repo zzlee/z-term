@@ -88,4 +88,12 @@ class ModelsTest {
         assertEquals("已結束 (137)", formatPtyMeta(sess(alive = false, exitCode = 137)))
         assertEquals("z-tasks · sh · 80x24", formatSessionMeta(sess(managed = true)))
     }
+
+    @Test
+    fun canRestartOnlyPersonalExited() {
+        assertEquals(true, canRestartSession(sess(alive = false)))
+        assertEquals(false, canRestartSession(sess(alive = true)))
+        assertEquals(false, canRestartSession(sess(alive = false, managed = true)))
+        assertEquals(false, canRestartSession(sess(alive = true, managed = true)))
+    }
 }

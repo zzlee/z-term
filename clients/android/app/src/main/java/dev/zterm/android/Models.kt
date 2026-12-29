@@ -105,6 +105,12 @@ fun sessionTaskState(s: SessionInfo): TaskState? {
     return state
 }
 
+/**
+ * rust-gui permission rule: only personal (unmanaged) exited sessions may be
+ * restarted; managed exited sessions stay close-only.
+ */
+fun canRestartSession(s: SessionInfo): Boolean = !s.managed && !s.alive
+
 /** Accepted/NeedsChanges replace the bracket prefix with the decided label. */
 fun displaySessionName(s: SessionInfo): String {
     val name = effectiveSessionName(s)

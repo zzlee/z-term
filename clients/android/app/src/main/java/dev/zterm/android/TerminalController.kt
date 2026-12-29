@@ -229,7 +229,11 @@ class TerminalController(
                 status = "exited(code=$code)"
             }
             "inputError" -> lastError = "輸入錯誤：${o.optString("message")}"
-            "meta" -> Unit // session metadata refresh not needed for the spike
+            // M2 fix: server broadcasts meta on restart/exit-state changes; keep
+            // sessionInfo fresh so the exited banner / restart entry track reality.
+            "meta" -> o.optJSONObject("session")?.let { sess ->
+                sessionInfo = SessionInfo.fromJson(sess)
+            }
             "pong" -> Unit
         }
     }

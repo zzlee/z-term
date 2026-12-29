@@ -205,6 +205,11 @@ fun SessionListScreen(
                                 active = row.session.id == activeSessionId,
                                 onClick = { onOpenSession(row.session.id) },
                                 onLongClick = { menuSession = row.session },
+                                onRestart = if (canRestartSession(row.session)) {
+                                    { controller.restartSession(row.session.id) { err -> err?.let(onCreateError) } }
+                                } else {
+                                    null
+                                },
                             )
                             ReviewStripFor(row.session, controller)
                         }
@@ -214,6 +219,11 @@ fun SessionListScreen(
                                 active = row.session.id == activeSessionId,
                                 onClick = { onOpenSession(row.session.id) },
                                 onLongClick = { menuSession = row.session },
+                                onRestart = if (canRestartSession(row.session)) {
+                                    { controller.restartSession(row.session.id) { err -> err?.let(onCreateError) } }
+                                } else {
+                                    null
+                                },
                             )
                             ReviewStripFor(row.session, controller)
                         }
@@ -366,6 +376,7 @@ private fun SessionCard(
     active: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onRestart: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val state = sessionTaskState(session)
@@ -412,6 +423,18 @@ private fun SessionCard(
                     color = palette.uiMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // M2 fix: visible restart entry on exited personal rows (was long-press only).
+            if (onRestart != null) {
+                Text(
+                    "↻",
+                    color = palette.uiAccent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clickable(onClick = onRestart)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                 )
             }
         }

@@ -74,6 +74,13 @@ fun TerminalScreen(
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
+    // ZTermClient callbacks fire on the OkHttp dispatcher thread; Toast must
+    // run on the main looper (crash otherwise: "Can't toast on a thread that
+    // has not called Looper.prepare()").
+    val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    fun toastOnMain(msg: String) = mainHandler.post {
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
     var bellFlash by remember { mutableStateOf(false) }
     LaunchedEffect(bellFlash) {
         if (bellFlash) {
@@ -335,6 +342,54 @@ fun TerminalScreen(
             )
         }
 
+        // M2 fix (user feedback 2026-12-29): exited sessions had no visible restart
+        // entry on the terminal page. Banner + ↻ 重新啟動 for personal sessions;
+        // managed exited stays close-only (rust-gui rule, see canRestartSession).
+        controller.sessionInfo?.let { si ->
+            if (!si.alive) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF3D3A20))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        buildString {
+                            append("session 已結束")
+                            si.exitCode?.let { append("（code $it）") }
+                        },
+                        color = Color(0xFFE5C07B),
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (canRestartSession(si)) {
+                        Text(
+                            "↻ 重新啟動",
+                            color = Color(0xFF60A5FA),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable {
+                                    client.restartSession(
+                                        si.id,
+                                        { toastOnMain("已重新啟動") },
+                                        { _, msg -> toastOnMain("重新啟動失敗：$msg") },
+                                    )
+                                }
+                                .padding(4.dp),
+                        )
+                    } else {
+                        Text(
+                            "（受管理 session 僅可關閉）",
+                            color = Color(0xFFE5C07B).copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+        }
+
         // M2 item 3: review strip for managed sessions (rust-gui draw_review_strip)
         controller.sessionInfo?.let { si ->
             if (si.managed && (si.reviewPending || si.review != null)) {
@@ -345,15 +400,11 @@ fun TerminalScreen(
                             si.id,
                             result,
                             fb,
-                            {
-                                Toast.makeText(context, "複核已送出", Toast.LENGTH_SHORT).show()
-                            },
+                            { toastOnMain("複核已送出") },
                             { code, msg ->
-                                Toast.makeText(
-                                    context,
+                                toastOnMain(
                                     if (code == 409) "複核衝突：伺服器狀態已變" else "複核失敗：$msg",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                )
                             },
                         )
                     },

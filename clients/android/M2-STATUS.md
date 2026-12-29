@@ -292,3 +292,35 @@ Share a photo/file (ACTION_SEND EXTRA_STREAM, incl. binary/large) → upload to
   (shot `42_fix_upload_paths.png`), 已上傳 / 已貼上共用內容 toasts visible, 📎 in top bar.
   The system share chooser does not always list z-term first for image/*; adb tests
   target the component explicitly — real gallery shares work once z-term is picked.
+
+## Exited-session restart visibility (2026-12-29, user feedback round 3)
+
+User: opening an exited session shows only the daemon's
+`[Process completed (code N) - press Enter or click Restart]` notice; restart was
+reachable only via the list long-press menu.
+
+- **Terminal page**: new banner under the top bar when `sessionInfo.alive == false`:
+  「session 已結束（code N）」 + blue 「↻ 重新啟動」 (personal sessions only);
+  managed exited shows 「（受管理 session 僅可關閉）」 per the rust-gui rule
+  (`canRestartSession` in Models.kt, unit-tested). Plain text prefix — the ⏻ glyph
+  has no font coverage on the device and rendered as tofu.
+- **List rows**: exited personal rows get a visible accent-colored 「↻」 at the row
+  right edge (was long-press only). Managed exited rows unchanged (close-only).
+- **TerminalController** now handles `meta` frames (was ignored): server broadcasts
+  meta on restart/exit-state changes, so the banner/pill track reality without a
+  reconnect. Restart reuses the live term WS (server keeps `session.clients` across
+  restart), so the revived prompt appears in place.
+- **Crash found + fixed during verification**: restart/review callbacks fire on the
+  OkHttp dispatcher thread; `Toast.makeText` there threw
+  「Can't toast on a thread that has not called Looper.prepare()」 and killed the app
+  (MIUI crash report + logcat FATAL). All TerminalScreen network-callback toasts now
+  go through a main-looper handler (`toastOnMain`).
+- **Server semantics discovered while verifying** (not changed): daemon deletes a
+  personal session when its PTY exits with code 0 (`autoClosed`); non-zero exits
+  persist as exited. Verification therefore exits via `exit 1` over the term WS
+  (self-created sessions 104–108, all deleted afterwards).
+- **Tests**: canRestartSession cases added — 32/32 pass.
+- **Device verification** (X299, self-created session, cleaned up): exited row shows
+  ↻ (shot 45); opening it shows banner + 重新啟動 (shot 43); tapping restart revives
+  the session in place — alive per API, banner gone, `[Session restarted]` + fresh
+  prompt, no crash (shot 44); list ↻ restarts from the row (alive per API, shot 46).
