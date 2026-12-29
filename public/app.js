@@ -274,7 +274,6 @@ class ZTermApp {
       activeSessionLabel: document.getElementById('active-session-label'),
       activeProcessBadge: document.getElementById('active-process-badge'),
       newSessionBtn: document.getElementById('new-session-btn'),
-      newFailsafeBtn: document.getElementById('new-failsafe-btn'),
       installAppBtn: document.getElementById('install-app-btn'),
       drawerSectionLabel: document.getElementById('drawer-section-label'),
       drawerKeyboardBtn: document.getElementById('drawer-keyboard-btn'),
@@ -409,7 +408,6 @@ class ZTermApp {
     this.el.newSessionBtn.textContent = tr.newSessionBtn;
     if (this.el.emptyStateText) this.el.emptyStateText.textContent = tr.noSessionsHint;
     if (this.el.emptyStateNewBtn) this.el.emptyStateNewBtn.textContent = `+ ${tr.newSessionBtn}`;
-    this.el.newFailsafeBtn.textContent = tr.failsafeBtn;
     if (this.el.snapshotBtn) { this.el.snapshotBtn.textContent = tr.snapshotBtn; this.el.snapshotBtn.title = tr.snapshotTitle; }
     if (this.el.restoreBtn) { this.el.restoreBtn.textContent = tr.restoreBtn; this.el.restoreBtn.title = tr.restoreTitle; }
     if (this.el.shutdownBtn) { this.el.shutdownBtn.textContent = tr.shutdownBtn; this.el.shutdownBtn.title = tr.shutdownTitle; }
@@ -3132,7 +3130,6 @@ class ZTermApp {
 
     this.el.newSessionBtn.addEventListener('click', () => this.createSession({ failsafe: false }));
     this.el.emptyStateNewBtn?.addEventListener('click', () => this.createSession({ failsafe: false }));
-    this.el.newFailsafeBtn.addEventListener('click', () => this.createSession({ failsafe: true }));
     this.el.drawerKeyboardBtn.addEventListener('click', () => {
       this.toggleExtraKeys();
       this.closeDrawer();
