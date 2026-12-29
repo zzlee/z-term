@@ -73,8 +73,11 @@ class MainActivity : ComponentActivity() {
                 val list0 = prefs.entries()
                 if (list0.isEmpty()) {
                     // seed the default server so it shows up in recents
-                    prefs.recordUsage(ServerEntry("X299 (default)", extraUrl ?: DEFAULT_SERVER_URL))
+                    prefs.recordUsage(ServerEntry("X299（預設）", extraUrl ?: DEFAULT_SERVER_URL))
                 }
+                // M2 fix: migrate the old English seed name to Chinese (tokens are keyed by URL, safe).
+                prefs.entries().filter { it.name == "X299 (default)" }
+                    .forEach { prefs.upsert(ServerEntry("X299（預設）", it.url)) }
                 val list = prefs.entries()
                 entries = list
                 val cur = extraUrl ?: prefs.currentUrl() ?: DEFAULT_SERVER_URL
@@ -119,6 +122,8 @@ class MainActivity : ComponentActivity() {
                 onDispose { controller.stop() }
             }
             LaunchedEffect(controller.connStatus) { authStatus = controller.connStatus }
+            // M2 fix: keep the list status line in sync with the settings language.
+            LaunchedEffect(controller, lang) { controller.lang = lang }
             LaunchedEffect(Unit) {
                 if (mockReview) controller.injectMockReviewSessions()
             }
@@ -340,7 +345,7 @@ class MainActivity : ComponentActivity() {
                                         reloadTokens()
                                         if (e.url == currentUrl) {
                                             val next = entries.firstOrNull()
-                                                ?: ServerEntry("X299 (default)", DEFAULT_SERVER_URL)
+                                                ?: ServerEntry("X299（預設）", DEFAULT_SERVER_URL)
                                             currentUrl = next.url
                                             token = prefs.tokenFor(next.url)
                                             openSessionId = null
@@ -360,7 +365,7 @@ class MainActivity : ComponentActivity() {
 
                         createError?.let { err ->
                             Text(
-                                "create session failed: $err",
+                                "建立 session 失敗：$err",
                                 color = androidx.compose.ui.graphics.Color(0xFFE57373),
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)

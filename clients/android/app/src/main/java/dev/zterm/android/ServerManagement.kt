@@ -419,7 +419,7 @@ fun ServerManageSheet(
                         Column(Modifier.weight(1f)) {
                             Text(e.name, style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                e.url + if (hasToken(e)) "  · token 已存" else "",
+                                e.url + if (hasToken(e)) "  · 權杖已存" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFAAAAAA),
                                 maxLines = 1,
@@ -430,7 +430,7 @@ fun ServerManageSheet(
                                 if (hasToken(e)) onSetToken(e, null) else tokenFor = e
                             },
                         ) {
-                            Text(if (hasToken(e)) "清 token" else "Token")
+                            Text(if (hasToken(e)) "清除權杖" else "權杖")
                         }
                         TextButton(onClick = { editing = e }) { Text("編輯") }
                         TextButton(onClick = { onDelete(e) }) { Text("刪除") }
@@ -483,7 +483,7 @@ private fun ServerEditDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名稱") }, singleLine = true)
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true)
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("網址") }, singleLine = true)
                 if (plaintext) {
                     Text(
                         "⚠ 明文 http/ws：伺服器與用戶間未加密，僅建議 LAN/tailnet 除錯使用。",
@@ -513,17 +513,17 @@ private fun TokenDialog(
     var token by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (clearing) "清除 token" else "輸入 token") },
+        title = { Text(if (clearing) "清除權杖" else "輸入權杖") },
         text = {
             if (clearing) {
-                Text("將移除此伺服器已儲存的 token（Keystore 加密）。")
+                Text("將移除此伺服器已儲存的權杖（Keystore 加密）。")
             } else {
                 Column {
                     Text("${entry.url} 的 ZTERM_TOKEN：")
                     OutlinedTextField(
                         value = token,
                         onValueChange = { token = it },
-                        label = { Text("token") },
+                        label = { Text("權杖") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                     )
@@ -739,7 +739,7 @@ fun TokenUnlockDialog(
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it },
-                    label = { Text("token") },
+                    label = { Text("權杖") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                 )

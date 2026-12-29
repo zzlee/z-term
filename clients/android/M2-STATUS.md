@@ -148,3 +148,75 @@ and verify in one pass; capture into docs/m2-shots:
 Note: items 5+6 were committed together because item 6 landed in the same working session
 after the adb window closed; splitting the interleaved hunks retroactively would have
 produced non-compiling intermediate commits.
+
+## Post-verification fixes (2026-12-29, user device-verification feedback)
+
+Brief: `~/android-dev/m2-fix-brief.md`. Same branch `feat/android-gui`, not pushed/merged,
+server/daemon not restarted, other live sessions untouched. Fix code + shots + this record
+land in one commit.
+
+### 1. 「關閉全部」removed (user: 「畫面有個關閉全部，蠻危險的，幫我移除」)
+
+- `SessionListScreen.kt`: `⏻ 關閉全部` OpsButton and its shutdown confirm dialog
+  （「關閉全部 session？」）removed as a set; `OpsButton`'s `danger` param dropped (only
+  the shutdown button used it).
+- `serverAction("shutdown")` call path removed (no other entry point). Generic
+  `ZTermClient.sessionAction` / `SessionsController.serverAction` kept for snapshot/restore;
+  server-side `/api/shutdown` endpoint untouched — the app simply never calls it again.
+- snapshot/restore entries preserved; restore toast wording localized in item 2 below.
+
+### 2. UI English → Chinese (user: 「畫面中還有些英文語句能改中文嘛？」)
+
+All UI strings (Text/Toast/dialogs/menus/settings) swept file-by-file; default zh-TW has no
+residual English sentences; switching to English still shows English (L10n kept, zh/en tables
+completed in sync).
+
+- **L10n.kt**: added status-line keys `st_disconnected` / `st_polling` / `st_events` /
+  `st_fetch_error` / `st_events_down` / `st_ws_failure` / `st_ws_closed` (zh + en); fixed
+  simplified-character leftovers 竖線→豎線、行数→行數、游標形状→游標形狀; zh labels now use
+  終端機 instead of "terminal" and 回溯 instead of "scrollback".
+- **SessionsController.kt**: `statusText` now renders through L10n (StatusNote + `lang`
+  property); former English "disconnected" / "polling: N sessions" / "events: live (…)" /
+  "fetch error: …" / "events down (…), polling" → 未連線 / 輪詢中：N 個 session /
+  即時事件：N 個 session / 擷取失敗：… / 事件連線中斷（…），改用輪詢; websocket-down reasons
+  "failure" / "closed N" also localized. `MainActivity` syncs `controller.lang` from settings.
+- **ServerManagement.kt**: "Token"→權杖, "清 token"→清除權杖, "token 已存"→權杖已存,
+  TokenDialog / TokenUnlockDialog field label token→權杖; URL→網址. ZTERM_TOKEN, Keystore,
+  AES-GCM kept (proper nouns).
+- **TerminalScreen.kt**: "← list"→「← 清單」; IME toasts "compose mode 開啟" /
+  "standard keyboard mode" → 「組字模式已開啟」/「標準鍵盤模式」.
+- **MainActivity.kt**: "create session failed: …"→「建立 session 失敗：…」; seed server name
+  "X299 (default)"→「X299（預設）」 plus a startup migration of the stored old name (tokens
+  are keyed by URL, so renaming entries is safe).
+- **ZTermClient.kt**: "io error"→連線錯誤, "parse: …"→解析失敗：….
+- **TerminalController.kt**: `lastError` (shown on the terminal screen) "failure: …" /
+  "closed N …" / "inputError: …" / "output before init" / "seq gap: …" → 連線失敗 /
+  連線已關閉 / 輸入錯誤 / 初始化前收到輸出資料 / 序號跳躍. Internal `status` / `seqInfo`
+  are not rendered anywhere; left as-is.
+- **SessionListScreen.kt**: restore toast "restored/skipped"→已還原/已跳過; long-press note
+  「live managed session 不可關閉（由 dispatcher 管理）」→「受管理的 session 仍在執行，無法關閉（由 dispatcher 管理）」.
+- English kept per brief exceptions: key names (CTRL/HOME/PGUP/SHIFT/TAB etc.), theme names
+  (Termux Default/Dracula/…), the "English" language option itself, and technical terms
+  session, failsafe, tmux, z-tasks, dispatcher, OSC 52, ZTERM_TOKEN, Keystore, AES-GCM, HTTP,
+  rust-gui, X299.
+- Shortcut-table English labels (New session etc.) live only in the `en` table and show only
+  in English mode — the current build's zh-TW default renders the Chinese table (shot 37).
+  The English the user saw came from an APK older than items 5+6, which had never been
+  installed on the phone before this fix round.
+
+### 3. Build / tests / install / shots
+
+- `./gradlew :app:assembleDebug :app:testDebugUnitTest`: BUILD SUCCESSFUL; 18/18 unit tests pass.
+- APK string check: no 關閉全部 / "create session failed" / "standard keyboard mode";
+  權杖 / ← 清單 / 未連線 / 建立 session 失敗 / X299（預設） present.
+- Install: adb 192.168.190.97:35627 (port unchanged, confirmed via `adb mdns services`),
+  Redmi Note 12 Pro (22101316G).
+- Shots (`docs/m2-shots/`, also archived in `~/android-dev/m2-fix-shots/`):
+  - `34_fix_list_no_shutdown.png` list page: no 關閉全部, ops row = 快照/還原 only,
+    status line 「即時事件：5 個 session」.
+  - `35`–`37` settings sheet: 設定 / 主題 / 字級（下次開啟終端機生效）/ 游標形狀（方塊 底線 豎線）/
+    游標閃爍 / 提示鈴（視覺 關閉）/ 回溯行數 / 語言（繁體中文 English）/ 沉浸式 / shortcut table 全中文.
+  - `38_fix_server_sheet.png` 最近伺服器 / 管理伺服器… / 設定….
+  - `39_fix_manage_server_token.png` 管理伺服器: 權杖 / 編輯 / 刪除 / ＋ 新增伺服器.
+- 「Device verification queue」 items (share paste / OSC 52 / URL tap / takeover regression)
+  remain PENDING — not covered by this fix round.

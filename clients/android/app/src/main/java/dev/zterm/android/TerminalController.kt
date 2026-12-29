@@ -147,12 +147,19 @@ class TerminalController(
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     main.post {
                         if (response?.code == 401) connStatus = ConnStatus.AUTH_REQUIRED
-                        onDrop("failure: ${t.message}")
+                        onDrop("連線失敗：${t.message}")
                     }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    main.post { onDrop("closed $code $reason") }
+                    main.post {
+                        onDrop(
+                            buildString {
+                                append("連線已關閉（$code）")
+                                if (reason.isNotBlank()) append("：$reason")
+                            },
+                        )
+                    }
                 }
             },
         )
@@ -221,7 +228,7 @@ class TerminalController(
                 val code = if (o.isNull("exitCode")) null else o.optInt("exitCode")
                 status = "exited(code=$code)"
             }
-            "inputError" -> lastError = "inputError: ${o.optString("message")}"
+            "inputError" -> lastError = "輸入錯誤：${o.optString("message")}"
             "meta" -> Unit // session metadata refresh not needed for the spike
             "pong" -> Unit
         }
@@ -282,7 +289,7 @@ class TerminalController(
         val data = o.opt("data") as? String ?: return
         val em = emulator
         if (em == null) {
-            lastError = "output before init"
+            lastError = "初始化前收到輸出資料"
             return
         }
         val seq = if (o.has("seq") && !o.isNull("seq")) o.getLong("seq") else null
@@ -290,7 +297,7 @@ class TerminalController(
             val prev = lastSeq
             // seq counts UTF-16 code units; Kotlin String.length is exactly that.
             if (prev != null && seq != prev + data.length) {
-                reconnectFull("seq gap: have=$prev got=$seq")
+                reconnectFull("序號跳躍：已有 $prev、收到 $seq")
                 return
             }
             lastSeq = seq

@@ -63,13 +63,13 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
                         }
                         onResult(list)
                     } catch (e: Exception) {
-                        onError(null, "parse: ${e.message}")
+                        onError(null, "解析失敗：${e.message}")
                     }
                 }
             }
 
             override fun onFailure(call: Call, e: IOException) {
-                onError(null, e.message ?: "io error")
+                onError(null, e.message ?: "連線錯誤")
             }
         })
     }
@@ -104,13 +104,13 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
                         val obj = root.optJSONObject("session") ?: root
                         onResult(SessionInfo.fromJson(obj))
                     } catch (e: Exception) {
-                        onError(null, "parse: ${e.message}")
+                        onError(null, "解析失敗：${e.message}")
                     }
                 }
             }
 
             override fun onFailure(call: Call, e: IOException) {
-                onError(null, e.message ?: "io error")
+                onError(null, e.message ?: "連線錯誤")
             }
         })
     }
@@ -124,7 +124,7 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
         request("POST", "/api/sessions/$id/review", body, { onResult() }, onError)
     }
 
-    /** M2 item 4: server ops (snapshot / restore / shutdown). */
+    /** M2 item 4: server ops (snapshot / restore); M2 fix: shutdown removed. */
     fun sessionAction(
         action: String,
         onResult: (String) -> Unit,
@@ -174,7 +174,7 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
             }
 
             override fun onFailure(call: Call, e: IOException) {
-                onError(null, e.message ?: "io error")
+                onError(null, e.message ?: "連線錯誤")
             }
         })
     }

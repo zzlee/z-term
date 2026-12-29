@@ -18,9 +18,42 @@ import org.json.JSONObject
  */
 class SessionsController(private val client: ZTermClient) {
 
+    /** Connection status line variants (rendered via L10n). */
+    private sealed interface StatusNote {
+        data object Disconnected : StatusNote
+        data class Polling(val count: Int) : StatusNote
+        data class EventsLive(val count: Int) : StatusNote
+        data class FetchError(val msg: String) : StatusNote
+        data class EventsDown(val reason: String) : StatusNote
+    }
+
     val sessions = mutableStateListOf<SessionInfo>()
-    var statusText by mutableStateOf("disconnected")
+
+    /** UI language for status line; set by MainActivity from settings. */
+    var lang: String = "zh-TW"
+        set(value) {
+            field = value
+            statusText = renderNote(note, value)
+        }
+
+    private var note: StatusNote = StatusNote.Disconnected
+
+    var statusText by mutableStateOf(renderNote(StatusNote.Disconnected, "zh-TW"))
         private set
+
+    private fun renderNote(n: StatusNote, lang: String): String = when (n) {
+        StatusNote.Disconnected -> L10n.t("st_disconnected", lang)
+        is StatusNote.Polling -> L10n.t("st_polling", lang).replace("{n}", n.count.toString())
+        is StatusNote.EventsLive -> L10n.t("st_events", lang).replace("{n}", n.count.toString())
+        is StatusNote.FetchError -> L10n.t("st_fetch_error", lang).replace("{msg}", n.msg)
+        is StatusNote.EventsDown -> L10n.t("st_events_down", lang).replace("{reason}", n.reason)
+    }
+
+    private fun setNote(n: StatusNote) {
+        note = n
+        statusText = renderNote(n, lang)
+    }
+
     var eventsLive by mutableStateOf(false)
         private set
     var connStatus by mutableStateOf(ConnStatus.RECONNECTING)
@@ -93,7 +126,7 @@ class SessionsController(private val client: ZTermClient) {
         for (m in mocks) if (this.mocks.none { it.id == m.id }) this.mocks.add(m)
     }
 
-    // M2 item 4: server ops (snapshot / restore / shutdown)
+    // M2 item 4: server ops (snapshot / restore); M2 fix: shutdown removed.
     fun serverAction(action: String, onDone: (String?, String?) -> Unit) {
         client.sessionAction(
             action,
@@ -156,7 +189,7 @@ class SessionsController(private val client: ZTermClient) {
                     sessions.clear()
                     sessions.addAll(list)
                     if (!eventsLive) {
-                        statusText = "polling: ${list.size} sessions"
+                        setNote(StatusNote.Polling(list.size))
                     }
                 }
             },
@@ -165,7 +198,7 @@ class SessionsController(private val client: ZTermClient) {
                 main.post {
                     refreshing = false
                     connStatus = if (code == 401) ConnStatus.AUTH_REQUIRED else ConnStatus.DOWN
-                    if (!eventsLive) statusText = "fetch error: $msg"
+                    if (!eventsLive) setNote(StatusNote.FetchError(msg))
                 }
             },
         )
@@ -210,7 +243,7 @@ class SessionsController(private val client: ZTermClient) {
                             main.removeCallbacks(pollTick)
                             sessions.clear()
                             sessions.addAll(list)
-                            statusText = "events: live (${list.size} sessions)"
+                            setNote(StatusNote.EventsLive(list.size))
                         }
                     } catch (_: Exception) {
                         // ignore malformed frame
@@ -218,11 +251,11 @@ class SessionsController(private val client: ZTermClient) {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    main.post { onEventsDown(t.message ?: "failure") }
+                    main.post { onEventsDown(t.message ?: L10n.t("st_ws_failure", lang)) }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    main.post { onEventsDown("closed $code") }
+                    main.post { onEventsDown(L10n.t("st_ws_closed", lang).replace("{code}", code.toString())) }
                 }
             },
         )
@@ -233,7 +266,7 @@ class SessionsController(private val client: ZTermClient) {
         eventsLive = false
         connStatus = ConnStatus.RECONNECTING
         eventsWs = null
-        statusText = "events down ($reason), polling"
+        setNote(StatusNote.EventsDown(reason))
         if (!polling) {
             polling = true
             main.postDelayed(pollTick, 1000)

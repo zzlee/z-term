@@ -217,7 +217,7 @@ fun TerminalScreen(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                "← list",
+                "← 清單",
                 color = palette.uiText,
                 fontSize = 13.sp,
                 modifier = Modifier
@@ -238,7 +238,7 @@ fun TerminalScreen(
                                     composeFallback = !composeFallback
                                     Toast.makeText(
                                         context,
-                                        if (composeFallback) "IME 備援：compose mode 開啟" else "IME：standard keyboard mode",
+                                        if (composeFallback) "IME 備援：組字模式已開啟" else "IME：標準鍵盤模式",
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 },

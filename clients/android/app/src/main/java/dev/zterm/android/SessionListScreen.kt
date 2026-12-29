@@ -75,7 +75,6 @@ fun SessionListScreen(
     var menuSession by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SessionInfo?>(null) }
     var renameTarget by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SessionInfo?>(null) }
     var confirmClose by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SessionInfo?>(null) }
-    var shutdownConfirm by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val context = LocalContext.current
     // M1 item 5: proactive reconnect on resume.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -159,7 +158,7 @@ fun SessionListScreen(
             }
         }
 
-        // M2 item 4: server ops row (snapshot / restore / shutdown)
+        // M2 item 4: server ops row (snapshot / restore); M2 fix: shutdown removed (dangerous)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OpsButton("📸 快照") {
                 controller.serverAction("snapshot") { body, err ->
@@ -172,11 +171,10 @@ fun SessionListScreen(
                     if (err != null) toastMsg(context, "還原失敗：$err")
                     else toastMsg(
                         context,
-                        "還原：restored ${jsonArr(body, "restored")} · skipped ${jsonArr(body, "skipped")}",
+                        "還原：已還原 ${jsonArr(body, "restored")} · 已跳過 ${jsonArr(body, "skipped")}",
                     )
                 }
             }
-            OpsButton("⏻ 關閉全部", danger = true) { shutdownConfirm = true }
         }
 
         val (personal, groups) = groupSessions(controller.sessions + controller.mocks)
@@ -253,7 +251,7 @@ fun SessionListScreen(
                     }
                     if (ms.managed && ms.alive) {
                         Text(
-                            "live managed session 不可關閉（由 dispatcher 管理）",
+                            "受管理的 session 仍在執行，無法關閉（由 dispatcher 管理）",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.uiMuted,
                         )
@@ -288,33 +286,6 @@ fun SessionListScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("取消") }
-            },
-        )
-    }
-
-    if (shutdownConfirm) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { shutdownConfirm = false },
-            title = { Text("關閉全部 session？") },
-            text = {
-                Text("將儲存快照並終止所有 managed session；server process 是否退出依 server 設定。")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        shutdownConfirm = false
-                        controller.serverAction("shutdown") { body, err ->
-                            if (err != null) toastMsg(context, "關閉失敗：$err")
-                            else toastMsg(
-                                context,
-                                "已關閉：快照已存（${jsonInt(body, "count")} 個 session）",
-                            )
-                        }
-                    },
-                ) { Text("關閉", color = Color(0xFFFF6B6B)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { shutdownConfirm = false }) { Text("取消") }
             },
         )
     }
@@ -522,15 +493,15 @@ private fun jsonArr(body: String?, key: String): Int =
         .getOrDefault(0)
 
 @Composable
-private fun OpsButton(label: String, danger: Boolean = false, onClick: () -> Unit) {
+private fun OpsButton(label: String, onClick: () -> Unit) {
     val palette = LocalPalette.current
     Box(
         modifier = Modifier
             .background(palette.uiSurfaceElevated, RoundedCornerShape(4.dp))
-            .border(1.dp, if (danger) Color(0xFFFF6B6B) else palette.uiBorder, RoundedCornerShape(4.dp))
+            .border(1.dp, palette.uiBorder, RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Text(label, color = if (danger) Color(0xFFFF6B6B) else palette.uiText, fontSize = 12.sp)
+        Text(label, color = palette.uiText, fontSize = 12.sp)
     }
 }

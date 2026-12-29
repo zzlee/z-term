@@ -3,28 +3,36 @@ package dev.zterm.android
 /**
  * M2 item 6: minimal zh-TW / English string table.
  *
- * Scope is deliberately limited to the settings sheet (incl. the read-only
- * shortcut table) and the labels introduced with M2. Full-surface i18n of the
- * list / terminal / dialogs is deferred to M3 (see M2-STATUS.md).
+ * Scope: the settings sheet (incl. the read-only shortcut table), the labels
+ * introduced with M2, and the session-list connection status line (M2 fix:
+ * full-surface i18n). Default is zh-TW; switching to English shows English.
  */
 object L10n {
     private val zh = mapOf(
         "settings" to "設定",
         "theme" to "主題",
-        "font" to "字級（下次開啟 terminal 生效）",
-        "cursor" to "游標形状",
+        "font" to "字級（下次開啟終端機生效）",
+        "cursor" to "游標形狀",
         "cursor_block" to "方塊",
         "cursor_underline" to "底線",
-        "cursor_bar" to "竖線",
+        "cursor_bar" to "豎線",
         "cursor_blink" to "游標閃爍",
         "bell" to "提示鈴",
         "bell_visual" to "視覺",
         "bell_off" to "關閉",
-        "scrollback" to "scrollback 行数（下次開啟 terminal 生效）",
+        "scrollback" to "回溯行數（下次開啟終端機生效）",
         "language" to "語言",
         "immersive" to "沉浸式（隱藏系統列）",
         "shortcuts" to "外部鍵盤快捷鍵（唯讀，對齊 rust-gui）",
         "next_open" to "（於下次開啟 terminal 生效）",
+        // Connection status line (SessionsController.statusText).
+        "st_disconnected" to "未連線",
+        "st_polling" to "輪詢中：{n} 個 session",
+        "st_events" to "即時事件：{n} 個 session",
+        "st_fetch_error" to "擷取失敗：{msg}",
+        "st_events_down" to "事件連線中斷（{reason}），改用輪詢",
+        "st_ws_failure" to "錯誤",
+        "st_ws_closed" to "已關閉 {code}",
     )
 
     private val en = mapOf(
@@ -44,6 +52,13 @@ object L10n {
         "immersive" to "Immersive (hide system bars)",
         "shortcuts" to "External keyboard shortcuts (read-only, mirrors rust-gui)",
         "next_open" to "(applies on next terminal open)",
+        "st_disconnected" to "Disconnected",
+        "st_polling" to "Polling: {n} sessions",
+        "st_events" to "Events: live ({n} sessions)",
+        "st_fetch_error" to "Fetch error: {msg}",
+        "st_events_down" to "Events down ({reason}), polling",
+        "st_ws_failure" to "failure",
+        "st_ws_closed" to "closed {code}",
     )
 
     private val shortcutsZh = listOf(
