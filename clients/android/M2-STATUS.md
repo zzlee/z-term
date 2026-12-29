@@ -244,3 +244,51 @@ rows are not flush either. Same branch, not pushed/merged, server/daemon untouch
   continuations complete (command line wraps after 39 cols; 50-char output wraps 39+11),
   first char of every row fully visible with margin. Shots: `40_fix_term_padding.png`
   (terminal, full-line text), `41_fix_list_cols.png` (list, 39x37 meta).
+
+## File/photo upload parity (2026-12-29, user-approved follow-up)
+
+Share a photo/file (ACTION_SEND EXTRA_STREAM, incl. binary/large) → upload to
+`POST /api/upload` → insert the returned server path into the current session
+(rust-gui parity); in-app picker entry; failures/oversize toast, never silent.
+
+- **Server contract** (`server.js`): raw body (`express.raw`, type `*/*`, limit
+  `ZTERM_MAX_UPLOAD_MB` default 100), headers `X-Filename` (URI-encoded) +
+  `X-Mime-Type` (or content-type), optional Bearer; 201 `{ok,path,filename,size,mime}`;
+  413 `{error:"File exceeds N MB limit"}`; stored name = `stamp-rand-sanitized` (ext
+  from mime when the name has none); 24h TTL in `ZTERM_UPLOAD_DIR`. Identical to
+  rust-gui `post_upload` (inserts `paths.join(" ")` + trailing space via send_input,
+  toasts 正在上傳/↑ N) and WebUI `uploadFileBlob`.
+- **`ShareContent.kt`** (new, pure + unit-tested): classifies share/picker payloads.
+  **Decision on small text files: keep the M2 item 5 paste-content behavior** (≤256KB,
+  no NUL byte, `text/*` mime → paste at prompt; instant, no server round-trip, and it is
+  the already-verified path). Photos / binary / oversized → `Upload(filename, mime, bytes)`
+  → upload + path insert. Unreadable stream or over the 100MB client pre-check →
+  `Rejected(zh message)` → toast, never silent.
+- **`ZTermClient.upload()`**: raw bytes + headers; 413 → 「檔案過大，超過伺服器上傳上限」;
+  server `error` JSON → toast; else HTTP code; success → server path.
+- **`MainActivity`**: share payload captured at onCreate and via `onNewIntent`; manifest
+  now `launchMode="singleTask"` so a share delivered while the app is running reaches the
+  live instance and pastes into the open terminal (standard launchMode spawned a second
+  activity that could not). `handleShared`: toast 上傳中：name → 已上傳：name or
+  上傳失敗：err; on success the path (with trailing space, rust-gui parity) flows through
+  the existing `sharedPaste` queue so it inserts at the cursor of the current session.
+  Picker entry: 📎 in the terminal top bar → `OpenDocument` (`*/*`) → always uploads
+  (`pasteTextAllowed = false`). Diagnostic `zterm`-tag logs on onNewIntent/classify/
+  upload start-ok-fail (kept).
+- **Crash found + fixed during device verification**: an EACCES on a shell-created
+  external dir made `contentResolver.openInputStream` throw unguarded → main-thread
+  crash (logcat FATAL). Now wrapped (`safeOpen` + caller-side try/catch with log):
+  a throwing URI becomes a Rejected toast. Note: files adb-pushed under
+  `/sdcard/Android/data/<pkg>` are unreadable by the app anyway (per-package dir is
+  shell-owned 2770); verification used `run-as` into the app-internal files dir. Real
+  gallery shares use content:// URIs, which are grant-readable.
+- **Tests**: ShareContentTest 13 cases (paste/upload/rejected, throwing-open on both
+  mime branches, capped-read boundary, picker force-upload) — 31/31 total pass.
+- **Device verification** (X299 local server, self-created sessions 104/105, deleted
+  afterwards; uploaded test files + all push artifacts cleaned; server switched back
+  to bill-dev): adb `am start -a SEND` of a PNG (image/png) and a binary file
+  (application/octet-stream) via EXTRA_STREAM → both uploaded (server uploads dir
+  listing confirmed), server paths pasted into the open session separated by a space
+  (shot `42_fix_upload_paths.png`), 已上傳 / 已貼上共用內容 toasts visible, 📎 in top bar.
+  The system share chooser does not always list z-term first for image/*; adb tests
+  target the component explicitly — real gallery shares work once z-term is picked.

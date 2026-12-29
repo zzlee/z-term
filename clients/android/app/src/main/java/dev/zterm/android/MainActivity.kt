@@ -6,8 +6,12 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -32,16 +36,51 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    /** Raw ACTION_SEND payload captured on the activity thread. */
+    private data class SharePayload(
+        val extraText: String?,
+        val streamUri: Uri?,
+        val mime: String?,
+        val name: String?,
+    )
+
+    /** Shares delivered while the app is already running (singleTask + onNewIntent). */
+    private val newShares = MutableStateFlow<SharePayload?>(null)
+
+    private fun extractSharePayload(intent: Intent): SharePayload {
+        val uri = extractSharedStreamUri(intent)
+        return SharePayload(
+            extraText = intent.getStringExtra(Intent.EXTRA_TEXT),
+            streamUri = uri,
+            mime = intent.type,
+            name = uri?.let { queryDisplayName(this, it) },
+        )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val payload = extractSharePayload(intent)
+        android.util.Log.d(
+            "zterm",
+            "onNewIntent share: action=${intent.action} mime=${intent.type} uri=${payload.streamUri}",
+        )
+        newShares.value = payload
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Spike/test convenience: override the server via launch extra.
         val extraUrl = intent.getStringExtra("serverUrl")?.takeIf { it.isNotBlank() }
         val mockReview = intent.hasExtra("mockReview")
-        val sharedText = extractSharedText(this, intent)
+        // M2 upload parity: capture the share payload; classification happens in
+        // composition where the client + toast context exist.
+        val initialShare = extractSharePayload(intent)
         setContent {
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
@@ -61,7 +100,7 @@ class MainActivity : ComponentActivity() {
             var unlockDismissedFor by remember { mutableStateOf<String?>(null) }
             var openSessionId by rememberSaveable { mutableStateOf<String?>(null) }
             var createError by rememberSaveable { mutableStateOf<String?>(null) }
-            var sharedPaste by remember { mutableStateOf(sharedText) }
+            var sharedPaste by remember { mutableStateOf<String?>(null) }
             var cursorShape by remember { mutableStateOf("BLOCK") }
             var cursorBlink by remember { mutableStateOf(true) }
             var bellMode by remember { mutableStateOf("VISUAL") }
@@ -170,6 +209,101 @@ class MainActivity : ComponentActivity() {
                 scope.launch { prefs.setFontSizeSp(next) }
             }
 
+            // M2 upload parity: toast + share/picker upload pipeline.
+            fun toastMsg(m: String) =
+                Toast.makeText(context, m, Toast.LENGTH_SHORT).show()
+
+            fun handleShared(content: SharedContent) {
+                android.util.Log.d("zterm", "handleShared: ${content::class.simpleName}")
+                when (content) {
+                    is SharedContent.PasteText -> sharedPaste = content.text
+                    is SharedContent.Rejected -> toastMsg(content.message)
+                    is SharedContent.Upload -> {
+                        android.util.Log.d(
+                            "zterm",
+                            "upload start: ${content.filename} ${content.bytes.size}B mime=${content.mime}",
+                        )
+                        toastMsg("上傳中：${content.filename}")
+                        client.upload(
+                            content.filename,
+                            content.mime,
+                            content.bytes,
+                            onResult = { path ->
+                                android.util.Log.d("zterm", "upload ok: $path")
+                                scope.launch {
+                                    // rust-gui parity: insert path with a trailing space so
+                                    // consecutive inserts do not run together.
+                                    sharedPaste = "$path "
+                                    toastMsg("已上傳：${content.filename}")
+                                }
+                            },
+                            onError = { code, err ->
+                                android.util.Log.w("zterm", "upload fail: code=$code err=$err")
+                                scope.launch { toastMsg("上傳失敗：$err") }
+                            },
+                        )
+                    }
+                    SharedContent.None -> Unit
+                }
+            }
+
+            // M2 upload parity: ACTION_SEND payload (small text pastes; photos /
+            // binary / oversized upload and insert the returned server path).
+            // Fresh launch intent + shares delivered via onNewIntent (singleTask).
+            fun classifyPayload(p: SharePayload) = classifyShared(
+                extraText = p.extraText,
+                declaredMime = p.mime,
+                fallbackName = p.name ?: "upload",
+                openStream = p.streamUri?.let { uri ->
+                    {
+                        try {
+                            contentResolver.openInputStream(uri)
+                        } catch (e: Exception) {
+                            android.util.Log.w(
+                                "zterm",
+                                "share open failed: ${e.javaClass.simpleName}: ${e.message}",
+                            )
+                            null
+                        }
+                    }
+                },
+            )
+
+            LaunchedEffect(Unit) {
+                handleShared(classifyPayload(initialShare))
+            }
+            LaunchedEffect(Unit) {
+                newShares.collect { p -> p?.let { handleShared(classifyPayload(it)) } }
+            }
+
+            // M2 upload parity: in-app file/photo picker entry (terminal top bar 📎).
+            val pickUploadLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    handleShared(
+                        classifyShared(
+                            extraText = null,
+                            declaredMime = contentResolver.getType(uri)
+                                ?: "application/octet-stream",
+                            fallbackName = queryDisplayName(context, uri) ?: "upload",
+                            pasteTextAllowed = false, // picker always uploads
+                            openStream = {
+                                try {
+                                    contentResolver.openInputStream(uri)
+                                } catch (e: Exception) {
+                                    android.util.Log.w(
+                                        "zterm",
+                                        "pick open failed: ${e.javaClass.simpleName}: ${e.message}",
+                                    )
+                                    null
+                                }
+                            },
+                        ),
+                    )
+                }
+            }
+
             val configuration = LocalConfiguration.current
             val landscape = configuration.screenWidthDp > configuration.screenHeightDp
 
@@ -214,6 +348,7 @@ class MainActivity : ComponentActivity() {
                                             onCycleExtraLayout = ::cycleExtraLayout,
                                             sharedText = sharedPaste,
                                             onSharedTextConsumed = { sharedPaste = null },
+                                            onPickUpload = { pickUploadLauncher.launch(arrayOf("*/*")) },
                                             cursorShape = cursorShape,
                                             cursorBlink = cursorBlink,
                                             scrollbackLines = scrollbackLines,
@@ -261,6 +396,7 @@ class MainActivity : ComponentActivity() {
                                 onCycleExtraLayout = ::cycleExtraLayout,
                                 sharedText = sharedPaste,
                                 onSharedTextConsumed = { sharedPaste = null },
+                                onPickUpload = { pickUploadLauncher.launch(arrayOf("*/*")) },
                                 cursorShape = cursorShape,
                                 cursorBlink = cursorBlink,
                                 scrollbackLines = scrollbackLines,
@@ -384,24 +520,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// M2 item 5: extract shareable text from an ACTION_SEND intent (text or small file).
-private fun extractSharedText(ctx: Context, intent: Intent): String? {
-    if (intent.action != Intent.ACTION_SEND) return null
-    intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotEmpty() }?.let { return it }
-    val uri = if (Build.VERSION.SDK_INT >= 33) {
-        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-    } else {
-        @Suppress("DEPRECATION")
-        intent.getParcelableExtra(Intent.EXTRA_STREAM)
-    } ?: return null
-    return runCatching {
-        ctx.contentResolver.openInputStream(uri)?.use { input ->
-            val bytes = input.readBytes()
-            when {
-                bytes.size > 262144 -> null
-                bytes.any { it == 0.toByte() } -> null
-                else -> String(bytes, Charsets.UTF_8).takeIf { it.isNotBlank() }
-            }
+// M2 upload parity: ACTION_SEND EXTRA_STREAM uri, if present (typed on SDK 33+).
+private fun extractSharedStreamUri(intent: Intent): Uri? =
+    if (intent.action == Intent.ACTION_SEND) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
-    }.getOrNull()
-}
+    } else {
+        null
+    }
+
+/** Best-effort display name for a shared/picked content uri. */
+private fun queryDisplayName(ctx: Context, uri: Uri): String? = runCatching {
+    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+}.getOrNull()

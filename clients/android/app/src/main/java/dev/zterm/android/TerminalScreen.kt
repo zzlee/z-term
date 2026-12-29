@@ -66,6 +66,7 @@ fun TerminalScreen(
     onCycleExtraLayout: () -> Unit,
     sharedText: String? = null,
     onSharedTextConsumed: () -> Unit = {},
+    onPickUpload: () -> Unit = {},
     cursorShape: String = "BLOCK",
     cursorBlink: Boolean = true,
     scrollbackLines: Int = 2000,
@@ -296,6 +297,13 @@ fun TerminalScreen(
                 color = palette.uiText,
                 fontSize = 12.sp,
                 modifier = Modifier.clickable { pasteClipboard() }.padding(4.dp),
+            )
+            // M2 upload parity: in-app file/photo picker → upload → insert path.
+            Text(
+                "📎",
+                color = palette.uiText,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { onPickUpload() }.padding(4.dp),
             )
             Text(
                 "⚙",

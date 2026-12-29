@@ -2,6 +2,7 @@ package dev.zterm.android
 
 import okhttp3.Call
 import okhttp3.Callback
+import android.net.Uri
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -132,6 +133,51 @@ class ZTermClient(val baseUrl: String, val token: String? = null) {
     ) {
         val body = JSONObject().toString().toRequestBody("application/json".toMediaType())
         request("POST", "/api/$action", body, { text -> onResult(text) }, onError)
+    }
+
+    /**
+     * M2 upload parity (rust-gui `post_upload` / WebUI `uploadFileBlob` contract):
+     * raw bytes body + X-Filename / X-Mime-Type headers; server answers 201
+     * `{ ok, path, filename, size, mime }`. Oversized payloads come back as 413.
+     */
+    fun upload(
+        filename: String,
+        mime: String,
+        bytes: ByteArray,
+        onResult: (String) -> Unit,
+        onError: (Int?, String) -> Unit,
+    ) {
+        val builder = Request.Builder()
+            .url("${httpBase()}/api/upload")
+            .header("Content-Type", "application/octet-stream")
+            .header("X-Mime-Type", mime)
+            .header("X-Filename", Uri.encode(filename))
+        if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
+        val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+        http.newCall(builder.post(body).build()).enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val text = it.body?.string()
+                    if (it.code == 413) {
+                        onError(413, "檔案過大，超過伺服器上傳上限")
+                        return
+                    }
+                    if (!it.isSuccessful || text == null) {
+                        val serverErr = runCatching { JSONObject(text ?: "").optString("error") }
+                            .getOrNull()?.takeIf { e -> e.isNotBlank() }
+                        onError(it.code, serverErr ?: "HTTP ${it.code}")
+                        return
+                    }
+                    val path = runCatching { JSONObject(text).optString("path") }.getOrNull()
+                    if (path.isNullOrBlank()) onError(null, "解析上傳回應失敗")
+                    else onResult(path)
+                }
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                onError(null, e.message ?: "連線錯誤")
+            }
+        })
     }
 
     /** M2 item 2: rename (PATCH), restart (POST …/restart), close (DELETE). */
