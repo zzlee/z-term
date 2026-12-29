@@ -1683,16 +1683,14 @@ impl ZTermGuiApp {
                 .id_salt("sidebar_footer")
                 .layout(Layout::bottom_up(Align::LEFT)),
         );
-        let (new_session, failsafe) = sidebar_button_row(
-            &mut footer,
-            32.0,
+        // M2 fix: failsafe entry removed (user never used it); new session spans the row.
+        let new_session = footer.add_sized(
+            [footer.available_width(), 32.0],
             egui::Button::new(RichText::new(tr.new_session).color(Color32::BLACK))
                 .fill(p.ui_accent),
-            egui::Button::new(tr.failsafe),
         );
-        if new_session.clicked() || failsafe.clicked() {
-            self.client
-                .create_session(failsafe.clicked(), self.last_dims.0, self.last_dims.1);
+        if new_session.clicked() {
+            self.client.create_session(false, self.last_dims.0, self.last_dims.1);
             collapse_if_auto = true;
         }
 
