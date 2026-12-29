@@ -324,3 +324,27 @@ reachable only via the list long-press menu.
   ↻ (shot 45); opening it shows banner + 重新啟動 (shot 43); tapping restart revives
   the session in place — alive per API, banner gone, `[Session restarted]` + fresh
   prompt, no crash (shot 44); list ↻ restarts from the row (alive per API, shot 46).
+
+## Failsafe entry removal (2026-12-29, user decision)
+
+User never used the failsafe entry; remove it from all three clients.
+Server/daemon keep the `failsafe` field untouched (snapshots, old clients,
+`/api/sessions` schema) — UI-only removal.
+
+- **Android** (`e1d3873`): failsafe Box + `onCreateFailsafe` wiring dropped
+  (MainActivity ×2 call sites, SessionListScreen param); the action row
+  reflows to a single full-width 新增 session button (weight(1f) alone — no
+  leftover gap). `ZTermClient`/`SessionsController` still send
+  `failsafe: false` for server-schema compat. Build + 32/32 tests; device
+  shot `47_fix_no_failsafe.png`.
+- **rust-gui** (`48999ba`): sidebar footer row becomes one full-width accent
+  button (`footer.add_sized` full width, replacing the two-button
+  `sidebar_button_row` call — snapshot/restore row still uses it);
+  `tr.failsafe` removed from both locales; protocol/network keep the field
+  (`create_session(false)`). `cargo check` clean.
+- **WebUI** (`b8d71af`): `#new-failsafe-btn`, its element wiring, click
+  listener and `i18n failsafeBtn` removed; new `.drawer-footer-row-single`
+  (grid `1fr`) so 新增終端 fills the row instead of leaving a half-grid hole;
+  `createSession` keeps sending `failsafe: false`. `node --check` + static
+  serve check (index/app.js 200, zero failsafe refs in served HTML).
+- Pushed: `baf9225..b8d71af` on `feat/android-gui` (restart + failsafe commits).
