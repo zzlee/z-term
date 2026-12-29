@@ -65,7 +65,6 @@ fun SessionListScreen(
     onSettings: () -> Unit,
     onCreateError: (String) -> Unit,
     onOpenSession: (String) -> Unit,
-    onCreateFailsafe: () -> Unit,
     collapsedGroups: Set<String>,
     onToggleCollapse: (String) -> Unit,
     activeSessionId: String?,
@@ -133,7 +132,8 @@ fun SessionListScreen(
             onSettings = onSettings,
         )
 
-        // footer-style action row: new session (accent) + failsafe
+        // footer-style action row: new session (accent, full width).
+        // M2 fix: failsafe entry removed (user never used it); row reflows to one button.
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(
                 modifier = Modifier
@@ -144,17 +144,6 @@ fun SessionListScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text("新增 session", color = Color.Black, fontSize = 13.sp)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .background(palette.uiSurfaceElevated, RoundedCornerShape(4.dp))
-                    .border(1.dp, palette.uiBorder, RoundedCornerShape(4.dp))
-                    .clickable(onClick = onCreateFailsafe)
-                    .padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("failsafe", color = palette.uiText, fontSize = 13.sp)
             }
         }
 
