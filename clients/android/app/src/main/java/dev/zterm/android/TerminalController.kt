@@ -51,15 +51,12 @@ class TerminalController(
     var connStatus by mutableStateOf(ConnStatus.RECONNECTING)
         private set
 
-    // M1 item 4: takeover guard. Desktop-sized sessions open read-only
-    // (no keyboard, no input, no resize) until the user taps to take over.
-    var readOnly by mutableStateOf(false)
-        private set
+    // M2: takeover guard removed — sessions open directly interactive
+    // (parity with rust-gui/WebUI); resize to the measured view on connect.
     var sessionCols by mutableStateOf(80)
         private set
     var sessionRows by mutableStateOf(24)
         private set
-    private var takenOver = false
 
     /** M1 item 6: applied at emulator creation and via applyThemeNow(). */
     var theme: ThemePalette? = null
@@ -81,11 +78,6 @@ class TerminalController(
         if (ws != null || connectScheduled) return
         status = "proactive reconnect"
         connect()
-    }
-
-    fun takeOver() {
-        takenOver = true
-        readOnly = false
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -254,7 +246,6 @@ class TerminalController(
             if (sess.optInt("rows", 0) > 0) initialRows = sess.getInt("rows")
             sessionCols = initialCols
             sessionRows = initialRows
-            if (initialCols >= DESKTOP_COLS && !takenOver) readOnly = true
         }
 
         val prev = lastSeq
@@ -343,20 +334,17 @@ class TerminalController(
     }
 
     private fun sendInput(bytes: ByteArray) {
-        if (readOnly) return
         val text = String(bytes, Charsets.UTF_8)
         sendRaw(text)
     }
 
-    /** Send raw text to the PTY (extra keys, paste). Gated in read-only mode. */
+    /** Send raw text to the PTY (extra keys, paste). */
     fun sendText(text: String) {
-        if (readOnly) return
         sendRaw(text)
     }
 
     /** M2 fix: TUI scroll — page keys for alternate-screen sessions without mouse tracking. */
     fun sendPageKey(key: Int) {
-        if (readOnly) return
         val seq = when (key) {
             VTermKey.PAGEUP -> "\u001B[5~"
             VTermKey.PAGEDOWN -> "\u001B[6~"
@@ -367,7 +355,6 @@ class TerminalController(
 
     /** M2 fix: TUI scroll — mouse wheel at the touched cell, SGR or X10 per session mouse mode. */
     fun sendMouseWheel(col: Int, row: Int, down: Boolean) {
-        if (readOnly) return
         val em = emulator ?: return
         val x = (col + 1).coerceIn(1, 223)
         val y = (row + 1).coerceIn(1, 223)
@@ -381,7 +368,6 @@ class TerminalController(
     }
 
     private fun sendResize(dims: TerminalDimensions) {
-        if (readOnly) return
         val msg = JSONObject()
             .put("type", "resize")
             .put("cols", dims.columns)
@@ -393,8 +379,5 @@ class TerminalController(
         const val SCROLLBACK_LINES = 2000
         const val PING_INTERVAL_MS = 20_000L
         const val WATCHDOG_MS = 60_000L
-
-        /** Sessions at least this many columns wide are treated as desktop-sized. */
-        const val DESKTOP_COLS = 100
     }
 }

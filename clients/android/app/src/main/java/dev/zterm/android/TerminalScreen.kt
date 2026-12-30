@@ -106,9 +106,9 @@ fun TerminalScreen(
         )
     }
     // M2 item 5: text shared from another app (ACTION_SEND) pastes into the terminal.
-    LaunchedEffect(sharedText, controller.emulator, controller.readOnly) {
+    LaunchedEffect(sharedText, controller.emulator) {
         val st = sharedText
-        if (st != null && !controller.readOnly) {
+        if (st != null) {
             val em = controller.emulator
             if (em != null) {
                 em.pasteText(st)
@@ -198,10 +198,6 @@ fun TerminalScreen(
     }
 
     fun pasteClipboard() {
-        if (controller.readOnly) {
-            Toast.makeText(context, "唯讀預覽：無法貼上", Toast.LENGTH_SHORT).show()
-            return
-        }
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
         val s = text?.toString()
@@ -413,19 +409,6 @@ fun TerminalScreen(
             }
         }
 
-        if (controller.readOnly) {
-            Text(
-                "桌面尺寸 ${controller.sessionCols}×${controller.sessionRows} — 點此接管操作",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFE5C07B),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF3D3A20))
-                    .clickable { controller.takeOver() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            )
-        }
-
         // M2 fix (user feedback 2026-12-29): terminal text was flush against the
         // screen edge (first column clipped / "too far left"). The padded wrapper
         // keeps the terminal surface color under the margins; termlib measures the
@@ -445,8 +428,8 @@ fun TerminalScreen(
                     initialFontSize = fontSizeSp.sp,
                     backgroundColor = palette.termBg,
                     foregroundColor = palette.termFg,
-                    keyboardEnabled = !controller.readOnly,
-                    showSoftKeyboard = !controller.readOnly,
+                    keyboardEnabled = true,
+                    showSoftKeyboard = true,
                     standardKeyboardMode = !composeFallback,
                     onComposeControllerAvailable = { c -> composeController = c },
                     onHyperlinkClick = { url ->
@@ -479,17 +462,15 @@ fun TerminalScreen(
             }
         }
 
-        if (!controller.readOnly) {
-            ExtraKeysBar(
-                layout = extraLayout,
-                shiftState = shiftState,
-                ctrlState = ctrlState,
-                altState = altState,
-                onSeq = ::sendSeq,
-                onMod = ::toggleMod,
-                onModLock = ::lockMod,
-            )
-        }
+        ExtraKeysBar(
+            layout = extraLayout,
+            shiftState = shiftState,
+            ctrlState = ctrlState,
+            altState = altState,
+            onSeq = ::sendSeq,
+            onMod = ::toggleMod,
+            onModLock = ::lockMod,
+        )
     }
 }
 
