@@ -1092,6 +1092,11 @@ body {
   grid-template-columns: 1fr 1fr 1fr;
 }
 
+/* M2 fix: failsafe entry removed; the new-session row spans full width. */
+.drawer-footer-row-single {
+  grid-template-columns: 1fr;
+}
+
 .drawer-danger-btn {
   color: #ff8a80;
   border-color: rgba(255, 82, 82, 0.45);
