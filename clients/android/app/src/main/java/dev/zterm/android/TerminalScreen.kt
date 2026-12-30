@@ -517,12 +517,11 @@ private fun ExtraKeysBar(
                             .border(1.dp, palette.uiBorder, RoundedCornerShape(4.dp))
                             .pointerInput(def) {
                                 detectTapGestures(
-                                    onTap = {
+                                    onPress = {
                                         if (def.modifier != null) onMod(def.modifier)
                                         else def.seq?.let(onSeq)
                                     },
                                     onLongPress = { def.modifier?.let(onModLock) },
-                                    onDoubleTap = { def.modifier?.let(onModLock) },
                                 )
                             },
                         contentAlignment = Alignment.Center,

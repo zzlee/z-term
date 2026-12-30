@@ -131,6 +131,7 @@ internal data class TerminalLine(
         val fgColor: Color,
         val bgColor: Color,
         val bold: Boolean = false,
+        val dim: Boolean = false,
         val italic: Boolean = false,
         // 0=none, 1=single, 2=double, 3=curly
         val underline: Int = 0,

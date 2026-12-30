@@ -172,4 +172,11 @@ internal object ColorCache {
         val gray = 8 + offset * 10
         return Color(gray, gray, gray)
     }
+
+    /** Apply dim effect to a color (multiply RGB by 2/3, matching rust-gui). */
+    fun dimColor(c: Color): Color = Color(
+        ((c.red * 255 * 2) / 3).toInt(),
+        ((c.green * 255 * 2) / 3).toInt(),
+        ((c.blue * 255 * 2) / 3).toInt(),
+    )
 }

@@ -2355,7 +2355,8 @@ internal fun DrawScope.drawLine(
             it.isCellSelected(selectionRow, col, line) || (width == 2 && it.isCellSelected(selectionRow, col + 1, line))
         } == true
         val reversed = flags and 32 != 0
-        val fg = if (col == blockCursorCol) {
+        val isDim = flags and 4 != 0
+        val fgBase = if (col == blockCursorCol) {
             if (blockCursorColor.luminance() > 0.179f) Color.Black else Color.White
         } else if (isSelected) {
             selectionForegroundColor.takeUnless { it == Color.Unspecified } ?: Color.Black
@@ -2364,6 +2365,7 @@ internal fun DrawScope.drawLine(
         } else {
             cells.foreground(col)
         }
+        val fg = if (isDim && !reversed && col != blockCursorCol && !isSelected) ColorCache.dimColor(fgBase) else fgBase
         val hyperlink = detectedUrls?.getOrNull(col) != null ||
             ((autoDetectUrls || line.semanticSegments.isNotEmpty()) && line.getHyperlinkUrlAt(col, autoDetectUrls) != null)
         if (!cells.blank(col) && !cells.placeholder(col)) {
