@@ -395,6 +395,55 @@ Fix (`60b6be9`), gesture routing by session state in termlib `Terminal.kt`:
 - App wiring: `TerminalController.sendPageKey` / `sendMouseWheel`;
   `TerminalScreen` passes `onPageGesture` + `onMouseWheel`.
 
+## Dim/faint text rendering + ExtraKeysBar latency fix (2026-12-30)
+
+User report: codex dim/灰色輔助文字在 WebUI 是灰色，App 全白。Extra keys 反應慢（單擊等雙擊逾時約 300ms）。
+
+### 1. Dim/faint text rendering (`8e2acb9`)
+
+**Root cause**: Android app completely lacked SGR 2 (dim/faint) support. Rust-gui
+checks `cell.flags.contains(Flags::DIM)` and applies `dim_color()` (RGB × 2/3) via
+`resolve_color()`. Android's prebuilt libvterm encodes dim in cell flags bit 2 (0x04),
+but the Kotlin side never decoded or applied it.
+
+**Fix** (termlib, app-side only — native prebuilt untouched):
+
+- `TerminalLine.kt`: added `dim: Boolean = false` to `Cell` data class.
+- `PackedCells.kt`: decode dim flag (`flags and 4 != 0`) in `get()`; encode dim in
+  `Builder.from()` attrs packing (`(if (cell.dim) 4 else 0)`).
+- `ColorCache.kt`: added `dimColor(c: Color): Color` matching rust-gui's `dim_color()`
+  (multiply each RGB component by 2/3).
+- `Terminal.kt` rendering pipeline: detect dim flag (`flags and 4 != 0`), apply
+  `ColorCache.dimColor()` to foreground color when dim is set (skip when reversed,
+  cursor, or selected — those override fg anyway).
+
+Result: SGR 2 text now renders with dimmed colors matching WebUI/rust-gui.
+
+### 2. ExtraKeysBar tap latency (`8e2acb9`)
+
+**Root cause**: `detectTapGestures` registered both `onTap` and `onDoubleTap`, causing
+single taps to wait for the double-tap timeout (~300ms) before firing.
+
+**Fix** (`TerminalScreen.kt`):
+
+- Changed `detectTapGestures` from `onTap + onDoubleTap` to `onPress` (fires immediately
+  on finger down).
+- Removed `onDoubleTap` handler entirely.
+- Kept `onLongPress` for modifier lock (unchanged behavior).
+- Modifier keys now also respond immediately (onPress fires for all keys).
+
+Result: extra keys respond instantly on press, no 300ms delay.
+
+### Verification
+
+- `./gradlew :app:assembleDebug :app:testDebugUnitTest`: BUILD SUCCESSFUL, 32/32 tests pass.
+- APK built: `app/build/outputs/apk/debug/app-debug.apk` (ready for device install tomorrow).
+- No device verification tonight (phone adb unavailable); dim/faint rendering and
+  extra-key latency to be verified in next device session.
+
+Pushed: `8e2acb9` on `main` (note: this landed on main, not feat/android-gui — the
+branch strategy shifted after M2 completion).
+
 ## Takeover guard removal (2026-12-30, user decision)
 
 Desktop-sized sessions (>=100 cols) opened as read-only preview — no keyboard,
