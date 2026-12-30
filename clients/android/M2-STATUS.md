@@ -1,6 +1,6 @@
 # M2 STATUS — Android GUI (clients/android)
 
-Branch: `feat/android-gui` (pushed through `60b6be9`; no merge). Device: Redmi Note 12 Pro (22101316G), Android 14, adb over LAN/tailnet.
+Branch: `feat/android-gui` (pushed through `48645b2`; no merge). Device: Redmi Note 12 Pro (22101316G), Android 14, adb over LAN/tailnet.
 Brief: `~/android-dev/m2-brief.md`. M1 state: `M1-STATUS.md`. Evidence: `docs/m2-shots/`.
 Constraints honored: server/daemon not restarted; other live sessions untouched (tests use self-created sessions, cleaned up); shutdown never executed against the real server.
 
@@ -392,10 +392,33 @@ Fix (`60b6be9`), gesture routing by session state in termlib `Terminal.kt`:
   output stream — libvterm eats ?1000/?1006 internally and exposes nothing to
   Kotlin, and WS frames can split escapes anywhere. Exposed as
   `TerminalEmulator.mouseTrackingEnabled` / `mouseSgrEncoding`.
-- App wiring: `TerminalController.sendPageKey` / `sendMouseWheel` (read-only
-  gated); `TerminalScreen` passes `onPageGesture` + `onMouseWheel`.
+- App wiring: `TerminalController.sendPageKey` / `sendMouseWheel`;
+  `TerminalScreen` passes `onPageGesture` + `onMouseWheel`.
+
+## Takeover guard removal (2026-12-30, user decision)
+
+Desktop-sized sessions (>=100 cols) opened as read-only preview — no keyboard,
+no input, no resize — behind a 「點此接管操作」 banner. Desktop clients attach
+directly; the guard was pure friction. Removed in `48645b2`:
+
+- `TerminalController`: `readOnly` state, `takenOver`, `takeOver()`,
+  `DESKTOP_COLS`, the `handleInit` read-only gate, and the five
+  `if (readOnly) return` gates (input/paste/page-key/wheel/resize).
+- `TerminalScreen`: banner Text + tap handler, paste toast gate, shared-text
+  gate, `keyboardEnabled`/`showSoftKeyboard` forced on, ExtraKeysBar always.
+- Open behavior now: on WS open `sendResize(emulator.dimensions)` plus the
+  layout `onResize` callback resize the PTY to the measured phone viewport —
+  same trigger points as before, just no longer gated.
+- Preserved: per-`sessionId` controller lifecycle (session switching), the
+  reconnect resize trigger, landscape two-column measurement, selection and
+  pinch-zoom gesture priority.
+
+Device-verified (shots 50-53): self-created 164x50 session running vim opens
+directly with no banner, PTY resizes to 49x26, swipe-up pages the TUI,
+typed text enters `-- INSERT --`. Sessions 94/98/109 untouched; the test
+session was deleted after verification.
 
 Status: build + 46/46 unit tests (14 new `MouseModeTrackerTest`).
-**Device swipe verification PENDING** — Wi-Fi adb off the evening of 12-29;
-retry next day with self-created TUI sessions (less / vim mouse=a) + plain
-shell, before/after swipe screenshots. Existing sessions 68/94/98/102 untouched.
+Device-verified 2026-12-30 with the takeover-round test session: vim on the
+alternate screen scrolled by swipe-up (Top -> line 24-48, 13%, shot 52);
+the wheel path still awaits a mouse-mode TUI session.
