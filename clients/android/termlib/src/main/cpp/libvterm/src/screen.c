@@ -1423,7 +1423,8 @@ static inline size_t pack_screen_row(const VTermScreen *screen, VTermPos start, 
         (pen->blink << 4) | ((pen->reverse ^ screen->global_reverse) << 5) |
         (pen->conceal << 6) | (pen->strike << 7) | (pen->font << 8) |
         (pen->dwl << 12) | (pen->dhl << 13) | (pen->small << 15) |
-        (pen->baseline << 16) | (VTERM_COLOR_IS_DEFAULT_BG(&pen->bg) << 18);
+        (pen->baseline << 16) | ((uint32_t)pen->dim << 19) |
+        (VTERM_COLOR_IS_DEFAULT_BG(&pen->bg) << 18);
     memcpy(output + used, header, sizeof(header));
     if(extra)
       memcpy(output + used + sizeof(header), tail, tail_bytes);

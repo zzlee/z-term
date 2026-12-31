@@ -498,6 +498,40 @@ decode/encode, `ColorCache.dimColor`, `Terminal.kt` render) is unchanged from
   WebUI/rust-gui behavior.
 - No `z-term update`, no daemon restart, no other live sessions touched.
 
+### Follow-up: the first fix was incomplete (2026-12-31, same day)
+
+User re-tested and reported dim still all-white. Re-examination of
+`dim_fix_verified.png` showed the truth the first pass missed: the **first row
+(`DIM faint`, pure SGR 2 + default foreground) was still white** — only the
+DIM+truecolor rows looked darker, and that was just the gray color itself
+(180/120/90), not the dim effect. Pure-SGR2 dim with the default foreground was
+never fixed.
+
+**Actual root cause of the miss:** the live screen and scrollback are packed by
+`libvterm/src/screen.c` `pack_screen_row()` (the *compact* path used by
+`vterm_screen_pack_row`/`pack_scrollback`), **not** by `Terminal.cpp`
+`packCellStyle()` (the fixed-record path). The first fix only added the dim bit
+to `packCellStyle()`, so the compact path — the one the renderer actually reads
+— still emitted no dim bit. `8e2acb9`'s Kotlin decode therefore still saw 0.
+
+**Complete fix:** dim is now written by **both** packing paths, at **bit 19**
+(chosen to avoid the 2-bit underline field at bits 1-2):
+
+- `screen.c` `pack_screen_row()`: `header[3] |= (uint32_t)pen->dim << 19`.
+- `Terminal.cpp` `packCellStyle()` / `unpackCell()`: dim at bit 19.
+- Kotlin: new `CellData.FLAG_DIM = 1 shl 19`; `PackedCells.get()`/`Builder.from()`,
+  `Terminal.kt` `isDim`, and the `drawAscii` fast-path guard all use it. The
+  ASCII glyph-cache path now excludes dim cells so they take the normal colored
+  path instead of ignoring dim.
+
+**Verification (device, session `d132-i3129`):** reference ladder printed via
+`printf`. Pure-SGR2 dim with the **default foreground** (`ESC[2m`) now renders
+dark gray on **both** the normal screen and the **alternate screen with cursor
+addressing** (`ESC[?1049h` + `ESC[H` / `ESC[<row>;<col>H`) — codex's actual write
+pattern. Bold/normal/truecolor references unaffected. Screenshot:
+`docs/m2-shots/dim_fix_verified_v2.png` (main screen) and the alt-screen capture
+in the same session. No daemon restart, no other live sessions touched.
+
 ## Takeover guard removal (2026-12-30, user decision)
 
 Desktop-sized sessions (>=100 cols) opened as read-only preview — no keyboard,

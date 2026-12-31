@@ -13,6 +13,8 @@ import java.nio.ByteOrder
 /** Explicit native-endian wire format: 16 code points, width, RGB colors, packed flags. */
 internal object CellData {
     const val DEFAULT_BACKGROUND = 1 shl 18
+    /** SGR 2 dim/faint attribute bit in the packed flags word (z-term). */
+    const val FLAG_DIM = 1 shl 19
     const val CODE_POINTS = 16
     const val WIDTH = CODE_POINTS * 4
     const val FOREGROUND = WIDTH + 4

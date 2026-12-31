@@ -506,11 +506,11 @@ void Terminal::packCellStyle(const VTermScreenCell& cell, jint* out) {
         out[0] = resolveColor(cell.fg);
     }
     out[1] = resolveColor(cell.bg);
-    out[2] = cell.attrs.bold | (cell.attrs.underline << 1) | (cell.attrs.dim << 2)
-        | (cell.attrs.italic << 3) | (cell.attrs.blink << 4) | (cell.attrs.reverse << 5)
+    out[2] = cell.attrs.bold | (cell.attrs.underline << 1) |
+        (cell.attrs.italic << 3) | (cell.attrs.blink << 4) | (cell.attrs.reverse << 5)
         | (cell.attrs.conceal << 6) | (cell.attrs.strike << 7) | (cell.attrs.font << 8)
         | (cell.attrs.dwl << 12) | (cell.attrs.dhl << 13) | (cell.attrs.small << 15)
-        | (cell.attrs.baseline << 16);
+        | (cell.attrs.baseline << 16) | ((uint32_t)cell.attrs.dim << 19);
     if (VTERM_COLOR_IS_DEFAULT_BG(&cell.bg)) out[2] |= 1 << 18;
 }
 
@@ -524,7 +524,7 @@ static void unpackCell(const jint* in, VTermScreenCell& cell) {
     if (flags & (1 << 18)) cell.bg.type |= VTERM_COLOR_DEFAULT_BG;
     cell.attrs.bold = flags & 1;
     cell.attrs.underline = (flags >> 1) & 3;
-    cell.attrs.dim = (flags >> 2) & 1;
+    cell.attrs.dim = (flags >> 19) & 1;
     cell.attrs.italic = (flags >> 3) & 1;
     cell.attrs.blink = (flags >> 4) & 1;
     cell.attrs.reverse = (flags >> 5) & 1;

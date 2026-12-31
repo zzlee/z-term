@@ -195,7 +195,7 @@ internal class PackedCells private constructor(
             char = value.firstOrNull() ?: '\u0000', combiningChars = value.drop(1).toList(),
             fgColor = foreground(index), bgColor = background(index),
             bold = flags and 1 != 0, underline = (flags ushr 1) and 3,
-            dim = flags and 4 != 0, italic = flags and 8 != 0, blink = flags and 16 != 0,
+            dim = flags and CellData.FLAG_DIM != 0, italic = flags and 8 != 0, blink = flags and 16 != 0,
             reverse = flags and 32 != 0, strike = flags and 128 != 0, width = width(index),
         )
     }
@@ -389,7 +389,7 @@ internal class PackedCells private constructor(
                 colors[col * 2] = cell.fgColor.toArgb()
                 colors[col * 2 + 1] = cell.bgColor.toArgb()
                 attrs[col] = (width shl 24) or (if (cell.bold) 1 else 0) or (cell.underline shl 1) or
-                    (if (cell.dim) 4 else 0) or (if (cell.italic) 8 else 0) or (if (cell.blink) 16 else 0) or
+                    (if (cell.dim) CellData.FLAG_DIM else 0) or (if (cell.italic) 8 else 0) or (if (cell.blink) 16 else 0) or
                     (if (cell.reverse) 32 else 0) or (if (cell.strike) 128 else 0)
                 offsets[++col] = text.length
                 if (width == 2) offsets[++col] = text.length

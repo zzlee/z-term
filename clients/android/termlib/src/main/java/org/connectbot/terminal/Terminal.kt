@@ -2355,7 +2355,7 @@ internal fun DrawScope.drawLine(
             it.isCellSelected(selectionRow, col, line) || (width == 2 && it.isCellSelected(selectionRow, col + 1, line))
         } == true
         val reversed = flags and 32 != 0
-        val isDim = flags and 4 != 0
+        val isDim = flags and CellData.FLAG_DIM != 0
         val fgBase = if (col == blockCursorCol) {
             if (blockCursorColor.luminance() > 0.179f) Color.Black else Color.White
         } else if (isSelected) {
@@ -2404,7 +2404,7 @@ internal fun DrawScope.drawLine(
             } else {
                 boxRenderer?.flushRectangles()
                 if (android.os.Build.VERSION.SDK_INT >= 31 && shaped == null && plainForeground && width == 1 &&
-                    flags and (1 or 6 or 8 or 32 or 128) == 0 && textPaint is TerminalTextPaint && textPaint.usesSystemMonospace && cells.singleAscii(col) >= 0
+                    flags and (1 or 6 or 8 or 32 or 128 or CellData.FLAG_DIM) == 0 && textPaint is TerminalTextPaint && textPaint.usesSystemMonospace && cells.singleAscii(col) >= 0
                 ) {
                     drawnUntil = textPaint.drawAscii(canvas, cells, col, charWidth, y + charBaseline)
                     if (col < drawnUntil) continue
