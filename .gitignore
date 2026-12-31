@@ -5,3 +5,4 @@ clients/rust-gui/target/
 *.log
 .DS_Store
 coverage/
+.pi/

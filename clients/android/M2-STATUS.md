@@ -399,25 +399,14 @@ Fix (`60b6be9`), gesture routing by session state in termlib `Terminal.kt`:
 
 User report: codex dim/灰色輔助文字在 WebUI 是灰色，App 全白。Extra keys 反應慢（單擊等雙擊逾時約 300ms）。
 
-### 1. Dim/faint text rendering (`8e2acb9`)
+### 1. Dim/faint text rendering (`8e2acb9`) — SUPERSEDED, see below
 
-**Root cause**: Android app completely lacked SGR 2 (dim/faint) support. Rust-gui
-checks `cell.flags.contains(Flags::DIM)` and applies `dim_color()` (RGB × 2/3) via
-`resolve_color()`. Android's prebuilt libvterm encodes dim in cell flags bit 2 (0x04),
-but the Kotlin side never decoded or applied it.
+**Original (wrong) root cause claim**: "Android's prebuilt libvterm encodes dim in
+cell flags bit 2 (0x04), but the Kotlin side never decoded or applied it."
 
-**Fix** (termlib, app-side only — native prebuilt untouched):
-
-- `TerminalLine.kt`: added `dim: Boolean = false` to `Cell` data class.
-- `PackedCells.kt`: decode dim flag (`flags and 4 != 0`) in `get()`; encode dim in
-  `Builder.from()` attrs packing (`(if (cell.dim) 4 else 0)`).
-- `ColorCache.kt`: added `dimColor(c: Color): Color` matching rust-gui's `dim_color()`
-  (multiply each RGB component by 2/3).
-- `Terminal.kt` rendering pipeline: detect dim flag (`flags and 4 != 0`), apply
-  `ColorCache.dimColor()` to foreground color when dim is set (skip when reversed,
-  cursor, or selected — those override fg anyway).
-
-Result: SGR 2 text now renders with dimmed colors matching WebUI/rust-gui.
+**This was incorrect.** `8e2acb9` only added the Kotlin-side decode/render for a
+dim bit that the native library never produced. See the 2026-12-31 entry below
+for the real root cause and fix.
 
 ### 2. ExtraKeysBar tap latency (`8e2acb9`)
 
@@ -443,6 +432,71 @@ Result: extra keys respond instantly on press, no 300ms delay.
 
 Pushed: `8e2acb9` on `main` (note: this landed on main, not feat/android-gui — the
 branch strategy shifted after M2 completion).
+
+## Dim/faint text rendering — REAL fix (2026-12-31)
+
+User report: after installing the `8e2acb9` build, codex dim/gray text was still
+all-white on the phone. Extra-keys latency was confirmed fixed. Investigation
+proved the `8e2acb9` root-cause claim wrong.
+
+### Real root cause (verified three ways)
+
+1. **libvterm source** (`pen.c` @ upstream 0.5.1): `vterm_state_setpen()` has no
+   `case 2` — SGR 2 (dim/faint) falls through to `default` and is silently
+   dropped. The `VTermPen` bitfield has no `dim` member at all.
+2. **JNI packing** (`Terminal.cpp` @ 0.5.1): `packCellStyle()` writes
+   `bold | underline<<1 | italic<<3 | blink<<4 | reverse<<5 | conceal<<6 |
+   strike<<7 | font<<8 | dwl<<12 | dhl<<13 | small<<15 | baseline<<16` — there is
+   no dim term, so bit 2 of the packed flags word is never set by native.
+3. **Prebuilt `.so` disassembly** (capstone, arm64): `vterm_screen_get_cell`
+   masks attributes with `& 0xFDF`, which explicitly clears bit 2. The shipped
+   binary cannot represent dim, period.
+
+So `8e2acb9` added a Kotlin decoder + renderer for a bit the native library
+never emitted. `flags and 4` was always 0 → every cell painted full-bright.
+(The commit message's "bit 2" was also self-inconsistent: it described bit 2 in
+the prose but coded bit 4, which is blink.)
+
+### Fix: native SGR 2 support + rebuild
+
+Vendored `lib/src/main/cpp` at tag 0.5.1 and threaded a `dim` attribute through
+the whole native stack (see `termlib/PATCHES.md` P2 for the full file list):
+
+- `vterm.h`: `VTERM_ATTR_DIM` enum + `VTermScreenCellAttrs.dim` bitfield +
+  `VTERM_ATTR_DIM_MASK`.
+- `vterm_internal.h` / `screen.c`: `VTermPen.dim` / `ScreenPen.dim` bitfields;
+  `setpenattr`, scrollback restore, `vterm_screen_get_cell`, `attrs_differ` all
+  propagate dim.
+- `pen.c`: `case 2` sets dim; `case 22` clears dim (ECMA-48); reset/save/getpen/
+  get_penattr handle dim.
+- `vterm.c`: `vterm_get_attr_type(VTERM_ATTR_DIM)` → BOOL.
+- `Terminal.cpp`: `packCellStyle()` writes dim at **bit 2** (`cell.attrs.dim << 2`),
+  matching the existing Kotlin decoder (`flags and 4 != 0`); `unpackCell()` reads
+  it back for scrollback round-trip.
+
+`termlib/build.gradle.kts` switched from the prebuilt `jniLibs/*.so` to
+`externalNativeBuild` (CMake, NDK r27, ABIs arm64-v8a + x86_64). The prebuilt
+`.so` files were deleted. Kotlin side (`TerminalLine.Cell.dim`, `PackedCells`
+decode/encode, `ColorCache.dimColor`, `Terminal.kt` render) is unchanged from
+`8e2acb9` and now actually receives the bit.
+
+### Verification (device: Redmi Note 12 Pro, arm64, Android 14)
+
+- `./gradlew :app:assembleDebug`: BUILD SUCCESSFUL (native compiled for both ABIs).
+- Rebuilt `.so` disassembly confirms `packCellStyle` ORs attrs bit into flags
+  bit 2 (`lsr #0x12; and #1; orr … lsl #2`).
+- Installed on device; created self-owned test session `dim-verify` (id
+  `d130-gfzpd`, deleted after), printed a dim reference ladder via
+  `printf '\033[2m…'`:
+  - `DIM faint: the quick brown fox` — dark gray
+  - `DIM truecolor gray 180 / 120 / 90` — three-step gray gradient, each darker
+  - `NORMAL truecolor gray 180` — visibly brighter (correct contrast)
+  - `BOLD reference weight` — white bold
+  - `reset: normal text` — white normal
+- Screenshot: `docs/m2-shots/dim_fix_verified.png`. Dim rows are clearly darker
+  than the normal-weight row; the gray gradient steps are distinct. Matches
+  WebUI/rust-gui behavior.
+- No `z-term update`, no daemon restart, no other live sessions touched.
 
 ## Takeover guard removal (2026-12-30, user decision)
 

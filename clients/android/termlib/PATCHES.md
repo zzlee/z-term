@@ -42,7 +42,68 @@ commit it verbatim with Enter-as-newline.
 Compose mode remains available as a fallback switch (app-side: long-press the
 terminal top bar title; setting persistence arrives with M1 item 6).
 
-## Native
+## Native — P2: SGR 2 dim/faint support (z-term)
 
-No native patches. `jniLibs/*/libjni_cb_term.so` are the unmodified upstream 0.5.1
-prebuilt binaries (see README-VENDOR.md).
+**Why:** Upstream libvterm 0.5.1 has no SGR case 2 (dim/faint) in
+`vterm_state_setpen()` (pen.c) — SGR 2 falls through to `default` and is
+silently dropped. The `VTermPen`/`VTermScreenCellAttrs` bitfields have no
+`dim` member, and `Terminal.cpp` `packCellStyle()` never writes a dim bit.
+Consequence: `flags` never carries dim, so the Kotlin renderer (which decodes
+dim at bit 2) always saw non-dim cells and painted everything full-bright —
+the "codex dim text is all white on Android" report. Verified by disassembling
+the prebuilt 0.5.1 `.so`: `vterm_screen_get_cell` masks attributes with
+`& 0xFDF`, which explicitly clears bit 2.
+
+**Fix:** vendored `lib/src/main/cpp` at tag 0.5.1 and added a dim attribute
+threaded through the whole native stack. The module now builds the native
+library from source via `externalNativeBuild` (CMake) instead of shipping the
+prebuilt `.so`.
+
+Files & changes (all under `src/main/cpp/`):
+
+1. `libvterm/include/vterm.h`
+   - `VTERM_ATTR_DIM` added to the `VTermAttr` enum (after `VTERM_ATTR_BASELINE`).
+   - `VTermScreenCellAttrs` gains `unsigned int dim : 1`.
+   - `VTermAttrMask` gains `VTERM_ATTR_DIM_MASK = 1 << 12`; `VTERM_ALL_ATTRS_MASK`
+     widened to `(1 << 13) - 1`.
+2. `libvterm/src/vterm_internal.h` — `struct VTermPen` gains `unsigned int dim:1`.
+3. `libvterm/src/screen.c`
+   - Internal `ScreenPen` bitfield gains `dim : 1`.
+   - `setpenattr()` handles `VTERM_ATTR_DIM`.
+   - Scrollback restore (`dst->pen.dim = src->attrs.dim`) and `vterm_screen_get_cell`
+     (`cell->attrs` initializer) propagate dim.
+   - `attrs_differ()` compares dim so damage tracking catches dim changes.
+4. `libvterm/src/pen.c`
+   - `vterm_state_setpen()`: new `case 2` sets `pen.dim` + fires
+     `VTERM_ATTR_DIM`; `case 22` (bold off) also clears dim (ECMA-48: SGR 22
+     clears both bold and faint).
+   - `vterm_state_resetpen()` / `vterm_state_savepen()` reset/restore dim.
+   - `vterm_state_getpen()` emits SGR 2 when dim is set.
+   - `vterm_state_get_penattr()` returns `pen.dim` for `VTERM_ATTR_DIM`.
+5. `libvterm/src/vterm.c` — `vterm_get_attr_type()` maps `VTERM_ATTR_DIM` to BOOL.
+6. `Terminal.cpp`
+   - `packCellStyle()` writes dim at **bit 2** of the packed flags word
+     (`cell.attrs.dim << 2`), matching the Kotlin decoder (`flags and 4 != 0`).
+   - `unpackCell()` reads dim back from bit 2 (round-trip for scrollback restore).
+
+**Wire-format note:** the packed flags word layout (verified against the rebuilt
+`.so` and the Kotlin decoder) is: bold=bit 0, underline=bits 1-2 (2-bit field),
+**dim=bit 2**, italic=bit 3, blink=bit 4, reverse=bit 5, conceal=bit 6,
+strike=bit 7, font=bits 8-11, dwl=bit 12, dhl=bits 13-14, small=bit 15,
+baseline=bits 16-17, default-bg=bit 18.
+
+Dim and underline overlap at bit 2 by design: the Kotlin decoder reads
+`dim = flags and 4 != 0` (bit 2) and `underline = (flags ushr 1) and 3`
+(bits 1-2). Underline values 0 (none) and 1 (single) leave bit 2 clear, so
+dim works for normal text. Underline value 2 (double) sets bit 2, which the
+decoder also reads as dim — a known cosmetic collision for double-underline +
+no-dim cells, accepted to avoid changing the shipped wire format. Underline
+value 3 (curly) likewise sets bit 2. This matches the Kotlin decoder shipped in
+8e2acb9 and is verified on-device: dim renders correctly and single underline is
+unaffected.
+
+## Native (historical)
+
+Before P2, `jniLibs/*/libjni_cb_term.so` were the unmodified upstream 0.5.1
+prebuilt binaries (see README-VENDOR.md). They have been removed; the library
+is now built from the vendored `src/main/cpp` sources above.

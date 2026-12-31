@@ -7,13 +7,14 @@
   patches listed in `PATCHES.md`).
 - Resources: copied from the `org.connectbot:termlib:0.5.1` AAR (`res/**`, a11y ids +
   localized strings).
-- Native library: **upstream prebuilt** `libjni_cb_term.so` from the same 0.5.1 AAR,
-  ABIs `arm64-v8a` and `x86_64` (test device is arm64; x86_64 kept for emulators).
-  `armeabi-v7a`/`x86` dropped to keep the repo lean; add them back from the AAR if a
-  32-bit device is ever targeted.
-- C++ sources are NOT vendored: the native side is byte-identical to upstream 0.5.1,
-  so no native patches are needed. If a native change is ever required, vendor
-  `lib/src/main/cpp` at the same tag and switch this module to `externalNativeBuild`.
+- Native library: **built from vendored C++ sources** (`src/main/cpp/**`, upstream tag
+  `0.5.1` plus the z-term SGR 2 dim/faint patch — see `PATCHES.md` P2). ABIs
+  `arm64-v8a` and `x86_64` via Gradle `externalNativeBuild` (CMake + NDK r27).
+  The previous prebuilt `libjni_cb_term.so` from the 0.5.1 AAR has been removed;
+  `armeabi-v7a`/`x86` are not built (test device is arm64, x86_64 for emulators).
+- C++ sources ARE vendored now (was: not vendored). The dim/faint attribute required
+  a native change (upstream libvterm 0.5.1 drops SGR 2 entirely), so the module
+  switched to `externalNativeBuild`. Rebuild requires NDK r27 + CMake 3.22.1.
 
 ## Why vendored
 

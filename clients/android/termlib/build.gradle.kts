@@ -1,7 +1,7 @@
 // Vendored copy of ConnectBot termlib (upstream tag 0.5.1).
 // See PATCHES.md for the (minimal) z-term local changes and README-VENDOR.md
-// for provenance. Native library is the upstream prebuilt libjni_cb_term.so
-// from the org.connectbot:termlib:0.5.1 AAR (see README-VENDOR.md).
+// for provenance. Native library is built from vendored cpp sources
+// (src/main/cpp) with the z-term SGR 2 dim/faint patch applied.
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -15,6 +15,27 @@ android {
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_static"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
 
     compileOptions {
